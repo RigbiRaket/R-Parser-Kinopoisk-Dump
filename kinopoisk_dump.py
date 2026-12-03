@@ -3,13 +3,13 @@
 
 Движок проекта **R-Parser-Kinopoisk-Dump**: разбирает страницы kinopoisk.ru и
 возвращает данные словарями. Терминальный интерфейс и вывод JSONL — в
-`rpdump.py`.
+`kinopoisk_dump.py`.
 
 Покрытие (можно включать/выключать): карточка фильма, актёры и съёмочная
 группа, сезоны и серии, похожие и «связанные», факты и киноляпы, студии,
 трейлер, постеры и кадры, рейтинги, внешние ID (JSON-LD/Apollo).
 
-Запускать через `python rpdump.py` (см. README).
+Запускать через `python kinopoisk_dump.py` (см. README).
 """
 from __future__ import annotations
 
@@ -36,9 +36,9 @@ from requests.adapters import HTTPAdapter
 #                         ПУТИ / URL-Ы
 # ============================================================
 ROOT = Path(__file__).resolve().parent
-DB_PATH = ROOT / "kp_catalog.sqlite3"      # только для режима SQLite (см. rpdump)
+DB_PATH = ROOT / "kp_catalog.sqlite3"      # только для режима SQLite (см. kinopoisk_dump)
 RAW_DIR = ROOT / "raw" / "html"
-LOG_PATH = ROOT / "logs" / "kinopoisk_parser.log"
+LOG_PATH = ROOT / "logs" / "kinopoisk_dump.log"
 BACKUP_DIR = ROOT / "backups"
 SYNC_SOURCE = "html"
 
@@ -1988,724 +1988,352 @@ def fetch_film(client: HtmlClient, args, skip: set[str], kp_id: int) -> dict:
 # ============================================================
 #              ЗАПИСЬ В БД
 # ============================================================
-def apply_film(conn, kp_id, values, overwrite, raw_path, raw_sha256):
-    row = conn.execute("SELECT * FROM kp_films WHERE kp_id = ?", (kp_id,)).fetchone()
-    if not row:
-        conn.execute("INSERT INTO kp_films (kp_id, source_stage) "
-                     "VALUES (?, 'manual')", (kp_id,))
-        row = conn.execute("SELECT * FROM kp_films WHERE kp_id = ?", (kp_id,)).fetchone()
-    updates: dict = {}
-    for f, v in values.items():
-        if f not in FILL_FIELDS or v in (None, ""):
-            continue
-        if f == "poster_url":
-            v = _upgrade_poster_url(v)
-        if is_placeholder(f, v):
-            continue
-        if overwrite or is_empty(f, row[f]):
-            updates[f] = v
-    title_ru = updates.get("title_ru") or row["title_ru"]
-    if title_ru:
-        updates["title_key"] = normalize_title(title_ru)
-    title_original = updates.get("title_original") or row["title_original"]
-    if title_original:
-        updates["title_key_original"] = normalize_title(title_original)
-    now = utc_now()
-    updates["source_stage"] = "manual"
-    updates["scraped_at"] = now
-    if raw_path:
-        updates["raw_path"] = raw_path
-        updates["raw_sha256"] = raw_sha256
-    assignments = ", ".join(f"{f} = ?" for f in updates)
-    conn.execute(f"UPDATE kp_films SET {assignments}, updated_at = ? "
-                 f"WHERE kp_id = ?", [*updates.values(), now, kp_id])
-    return sorted(updates)
 
 
-def ratings_to_update(conn, kp_id, values) -> list[str]:
-    """16.3: какие оценки реально изменятся (только чтение, для dry-run)."""
-    row = conn.execute(
-        f"SELECT {', '.join(RATING_FIELDS)} FROM kp_films WHERE kp_id = ?",
-        (kp_id,)).fetchone()
-    if not row:
-        return []
-    current = dict(zip(RATING_FIELDS, row))
-    changed: list[str] = []
-    for field in RATING_FIELDS:
-        value = values.get(field)
-        if value in (None, ""):
-            continue
-        if current[field] != value:
-            changed.append(field)
-    return sorted(changed)
 
 
-def update_ratings(conn, kp_id, values) -> list[str]:
-    """16.3: обновить только оценки, и только если они изменились.
-
-    Строку не создаёт: если тайтла нет в каталоге, возвращает пустой список.
-    `None`/пустые значения из HTML не затирают старые оценки.
-    """
-    changed = ratings_to_update(conn, kp_id, values)
-    if not changed:
-        return []
-    updates = {field: values[field] for field in changed}
-    assignments = ", ".join(f"{field} = ?" for field in updates)
-    conn.execute(f"UPDATE kp_films SET {assignments} WHERE kp_id = ?",
-                 [*updates.values(), kp_id])
-    return changed
 
 
-def apply_credits(conn, kp_id, rows, overwrite):
-    if overwrite:
-        conn.execute("DELETE FROM kp_credits WHERE kp_id = ?", (kp_id,))
-    if not rows:
-        return 0
-    conn.executemany(
-        "INSERT INTO kp_credits (kp_id, role_type, name, character_name, "
-        "order_no, source) VALUES (?, ?, ?, ?, ?, 'manual') "
-        "ON CONFLICT DO UPDATE SET order_no = excluded.order_no, source = 'manual'",
-        [(kp_id, r["role_type"], r["name"], r["character_name"], r["order_no"])
-         for r in rows])
-    return len(rows)
 
 
-def apply_seasons(conn, kp_id, rows, overwrite):
-    if overwrite:
-        conn.execute("DELETE FROM kp_seasons WHERE kp_id = ?", (kp_id,))
-    if not rows:
-        return 0
-    conn.executemany(
-        "INSERT INTO kp_seasons (kp_id, season_number, title, year, "
-        "episodes_count, description, source) "
-        "VALUES (?, ?, ?, ?, ?, ?, 'manual') "
-        "ON CONFLICT(kp_id, season_number) DO UPDATE SET "
-        "title=COALESCE(excluded.title, kp_seasons.title), "
-        "year=COALESCE(excluded.year, kp_seasons.year), "
-        "episodes_count=COALESCE(excluded.episodes_count, kp_seasons.episodes_count), "
-        "description=COALESCE(excluded.description, kp_seasons.description), "
-        "source='manual'",
-        [(kp_id, r["season_number"], r["title"], r["year"],
-          r["episodes_count"], r["description"]) for r in rows])
-    return len(rows)
 
 
-def apply_episodes(conn, kp_id, rows, overwrite):
-    if overwrite:
-        conn.execute("DELETE FROM kp_episodes WHERE kp_id = ?", (kp_id,))
-    if not rows:
-        return 0
-    conn.executemany(
-        "INSERT INTO kp_episodes (kp_id, season_number, episode_number, "
-        "title, release_date, duration_minutes, description, source) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, 'manual') "
-        "ON CONFLICT(kp_id, season_number, episode_number) DO UPDATE SET "
-        "title=COALESCE(excluded.title, kp_episodes.title), "
-        "release_date=COALESCE(excluded.release_date, kp_episodes.release_date), "
-        "duration_minutes=COALESCE(excluded.duration_minutes, kp_episodes.duration_minutes), "
-        "description=COALESCE(excluded.description, kp_episodes.description), "
-        "source='manual'",
-        [(kp_id, r["season_number"], r["episode_number"], r["title"],
-          r["release_date"], r["duration_minutes"], r["description"])
-         for r in rows])
-    return len(rows)
 
 
-def apply_similar(conn, kp_id, rows, overwrite):
-    if overwrite:
-        conn.execute("DELETE FROM kp_similar WHERE kp_id = ?", (kp_id,))
-    payload = [(kp_id, r["similar_kp_id"], r["relation"], i)
-               for i, r in enumerate(rows, 1) if r["similar_kp_id"] != kp_id]
-    if not payload:
-        return 0
-    conn.executemany(
-        "INSERT INTO kp_similar (kp_id, similar_kp_id, relation, order_no, "
-        "source) VALUES (?, ?, ?, ?, 'manual') "
-        "ON CONFLICT(kp_id, similar_kp_id, relation) DO UPDATE SET "
-        "order_no = excluded.order_no, source = 'manual'", payload)
-    return len(payload)
 
 
-def apply_facts(conn, kp_id, rows, overwrite):
-    if overwrite:
-        conn.execute("DELETE FROM kp_facts WHERE kp_id = ?", (kp_id,))
-        existing: set[str] = set()
-    else:
-        existing = {r[0] for r in conn.execute(
-            "SELECT text FROM kp_facts WHERE kp_id = ?", (kp_id,))}
-    new_rows = [r for r in rows if r["text"] not in existing]
-    if not new_rows:
-        return 0
-    conn.executemany(
-        "INSERT INTO kp_facts (kp_id, text, type, spoiler, order_no, source) "
-        "VALUES (?, ?, ?, ?, ?, 'manual')",
-        [(kp_id, r["text"], r["type"], r["spoiler"], r["order_no"])
-         for r in new_rows])
-    return len(new_rows)
 
 
-def apply_images(conn, kp_id, rows, overwrite, keep_stills=False):
-    if overwrite:
-        if keep_stills:
-            conn.execute("DELETE FROM kp_images WHERE kp_id = ? "
-                         "AND image_type <> 'still'", (kp_id,))
-        else:
-            conn.execute("DELETE FROM kp_images WHERE kp_id = ?", (kp_id,))
-        existing: set[tuple] = set()
-    else:
-        existing = {(r[0], r[1]) for r in conn.execute(
-            "SELECT image_type, url FROM kp_images WHERE kp_id = ?", (kp_id,))}
-    new_rows = [r for r in rows if (r["image_type"], r["url"]) not in existing]
-    if not new_rows:
-        return 0
-    conn.executemany(
-        "INSERT INTO kp_images (kp_id, image_type, url, order_no, source) "
-        "VALUES (?, ?, ?, ?, 'manual')",
-        [(kp_id, r["image_type"], r["url"], r["order_no"]) for r in new_rows])
-    return len(new_rows)
 
 
 # ============================================================
 #                       CLI-ХЕЛПЕРЫ
 # ============================================================
-def _clone_schema(src: Path, dst: Path) -> None:
-    src_conn = sqlite3.connect(str(src))
-    try:
-        ddl = [row[0] for row in src_conn.execute(
-            "SELECT sql FROM sqlite_master WHERE sql IS NOT NULL "
-            "ORDER BY CASE type WHEN 'table' THEN 0 "
-            "WHEN 'index' THEN 1 ELSE 2 END, name").fetchall()]
-    finally:
-        src_conn.close()
-    dst_conn = sqlite3.connect(str(dst))
-    try:
-        with dst_conn:
-            for stmt in ddl:
-                try:
-                    dst_conn.execute(stmt)
-                except sqlite3.Error as e:
-                    print(f"  schema skip: {e}", flush=True)
-    finally:
-        dst_conn.close()
 
 
-def load_cursor(conn) -> int | None:
-    """Последний успешно обработанный kp_id из прошлого запуска."""
-    try:
-        row = conn.execute("SELECT cursor FROM sync_state WHERE source = ?",
-                           (SYNC_SOURCE,)).fetchone()
-    except sqlite3.Error:
-        return None
-    if not row or not row[0]:
-        return None
-    try:
-        return int(row[0])
-    except (TypeError, ValueError):
-        return None
 
 
-def save_state(conn, *, total: int, processed: int, cursor,
-               status: str, notes: str = "") -> None:
-    """Сохранить точку остановки: sync_state(source='html')."""
-    try:
-        with conn:
-            conn.execute(
-                "INSERT INTO sync_state (source, last_run_at, cursor, total, "
-                "processed, status, notes) VALUES (?, ?, ?, ?, ?, ?, ?) "
-                "ON CONFLICT(source) DO UPDATE SET "
-                "last_run_at = excluded.last_run_at, "
-                "cursor = excluded.cursor, total = excluded.total, "
-                "processed = excluded.processed, status = excluded.status, "
-                "notes = excluded.notes",
-                (SYNC_SOURCE, utc_now(),
-                 None if cursor is None else str(cursor),
-                 total, processed, status, notes[:900]))
-    except sqlite3.Error as e:
-        print(f"  sync_state not saved: {e}", flush=True)
 
 
-def format_eta(seconds: float | None) -> str:
-    if seconds is None or seconds <= 0 or seconds != seconds:
-        return "--:--:--"
-    total = int(seconds)
-    return f"{total // 3600:02d}:{total % 3600 // 60:02d}:{total % 60:02d}"
 
 
-def collect_ids(conn, args):
-    if args.id:
-        return [int(v) for v in args.id]
-    if args.ids_file:
-        raw = Path(args.ids_file).read_text(encoding="utf-8-sig")
-        ids = []
-        for line in raw.splitlines():
-            line = line.strip()
-            if not line or line.startswith("#"):
-                continue
-            head = re.split(r"[,;\t ]+", line)[0]
-            if head.isdigit():
-                ids.append(int(head))
-        return ids
-    q = "SELECT kp_id FROM kp_films"
-    if args.where:
-        q += f" WHERE {args.where}"
-    q += " ORDER BY kp_id"
-    if args.limit:
-        q += f" LIMIT {int(args.limit)}"
-    return [row[0] for row in conn.execute(q)]
 
 
 # ============================================================
 #                         MAIN
 # ============================================================
-def main() -> int:
+
+
+# ======================================================================
+#  ТЕРМИНАЛЬНОЕ МЕНЮ И ВЫВОД JSONL
+# ======================================================================
+
+"""R-Parser-Kinopoisk-Dump — парсер Кинопоиска с терминальным меню.
+
+Движок — `kinopoisk_dump.py` (HTML/Apollo, без API). Этот файл:
+  * даёт интерактивное меню (выбор цифрами), что именно собирать;
+  * берёт список kp_id (вручную, из файла или из SQLite-дампа);
+  * пишет результат в JSONL (одна строка = один тайтл), с разбивкой на части.
+
+Примеры:
+    python kinopoisk_dump.py                         # интерактивное меню
+    python kinopoisk_dump.py --ids 435,1448 -o out.jsonl
+    python kinopoisk_dump.py --from-db kp_catalog.sqlite3 --limit 100 -o sample.jsonl
+    python kinopoisk_dump.py --from-db kp_catalog.sqlite3 --all --shard-lines 10000
+
+Разделы (по умолчанию — все):
+    staff  facts  studios  box_office  videos  seasons  similar  relations  stills
+"""
+
+import argparse
+import json
+import os
+import sqlite3
+import sys
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+
+
+ALL_SECTIONS = ("staff", "facts", "studios", "box_office", "videos",
+                "seasons", "similar", "relations", "stills")
+
+
+def utc_now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+
+
+# ---------------------------------------------------------------- ids sources
+def parse_ids(raw: str) -> list[int]:
+    out: list[int] = []
+    for tok in raw.replace(";", ",").replace(" ", ",").split(","):
+        tok = tok.strip()
+        if tok.isdigit():
+            out.append(int(tok))
+    return out
+
+
+def ids_from_file(path: str) -> list[int]:
+    ids: list[int] = []
+    for line in Path(path).read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        if line.startswith("{"):
+            try:
+                obj = json.loads(line)
+                v = obj.get("kp_id") or obj.get("id")
+                if v:
+                    ids.append(int(v))
+                    continue
+            except Exception:
+                pass
+        ids.extend(parse_ids(line))
+    seen, out = set(), []
+    for i in ids:
+        if i not in seen:
+            seen.add(i)
+            out.append(i)
+    return out
+
+
+def ids_from_db(db_path: str, limit: int, offset: int = 0,
+                order: str = "kp_id", where: str = "") -> list[int]:
+    uri = f"file:{Path(db_path).as_posix()}?mode=ro"
+    con = sqlite3.connect(uri, uri=True)
+    try:
+        sql = f"SELECT kp_id FROM kp_films"
+        if where:
+            sql += f" WHERE {where}"
+        sql += f" ORDER BY {order} LIMIT ? OFFSET ?"
+        return [int(r[0]) for r in con.execute(sql, (limit, offset))]
+    finally:
+        con.close()
+
+
+# ---------------------------------------------------------------- record
+def build_record(client, args, skip: set, kp_id: int) -> dict:
+    res = fetch_film(client, args, skip, kp_id)
+    record = {
+        "kp_id": kp_id,
+        "not_found": bool(res.get("not_found")),
+        "is_series": bool(res.get("is_series")),
+        "fetched_at": utc_now(),
+        "apollo_strategy": res.get("apollo_strategy"),
+        "apollo_flags": res.get("apollo_flags"),
+    }
+    if res.get("not_found"):
+        return record
+    values = dict(res.get("values") or {})
+    record["content_type"] = values.get("content_type")
+    record["source_url"] = values.get("source_url")
+    record["film"] = values
+    record["credits"] = res.get("credits") or []
+    record["seasons"] = res.get("seasons") or []
+    record["episodes"] = res.get("episodes") or []
+    record["similar"] = res.get("similar") or []
+    record["facts"] = res.get("facts")
+    record["images"] = res.get("images") or []
+    return record
+
+
+def _sanitize(obj):
+    """Убрать внутренние ключи `_*`, привести всё к JSON-совместимому виду."""
+    if isinstance(obj, dict):
+        return {k: _sanitize(v) for k, v in obj.items()
+                if not (isinstance(k, str) and k.startswith("_"))}
+    if isinstance(obj, (list, tuple)):
+        return [_sanitize(v) for v in obj]
+    if isinstance(obj, (str, int, float, bool)) or obj is None:
+        return obj
+    return str(obj)
+
+
+class ShardWriter:
+    """Пишет JSONL; при `shard_lines > 0` режет на части <base>.partNNN.jsonl."""
+
+    def __init__(self, base: Path, shard_lines: int = 0):
+        self.base = base
+        self.shard_lines = shard_lines
+        self.count = 0
+        self.part = 0
+        self.fh = None
+        self._open()
+
+    def _open(self):
+        if self.shard_lines and self.shard_lines > 0:
+            path = self.base.with_suffix(f".part{self.part:03d}.jsonl")
+        else:
+            path = self.base if self.base.suffix == ".jsonl" else self.base.with_suffix(".jsonl")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        self.fh = path.open("w", encoding="utf-8", newline="\n")
+        self.path = path
+
+    def write(self, record: dict):
+        self.fh.write(json.dumps(record, ensure_ascii=False) + "\n")
+        self.fh.flush()
+        self.count += 1
+        if self.shard_lines and self.count % self.shard_lines == 0:
+            self.fh.close()
+            self.part += 1
+            self._open()
+
+    def close(self):
+        if self.fh:
+            self.fh.close()
+
+
+# ---------------------------------------------------------------- run
+def run(ids: list[int], sections: set, out: Path, *,
+        max_rps: float, burst: int, parallel: int, retries: int,
+        resume: bool, shard_lines: int, verbose: bool) -> int:
+    skip = set(ALL_SECTIONS) - sections
+    args = argparse.Namespace(
+        verbose=verbose, parallel=max(1, parallel), stills_limit=10,
+        no_raw=True, no_skip=False, with_episode_synopsis=False,
+    )
+    client = HtmlClient(max_rps=max_rps, burst=burst, retries=retries)
+
+    done_path = out.with_suffix(out.suffix + ".done")
+    done: set[int] = set()
+    if resume and done_path.exists():
+        done = {int(x) for x in done_path.read_text(encoding="utf-8").split() if x.strip().isdigit()}
+        print(f"resume: уже собрано {len(done)}")
+
+    writer = ShardWriter(out, shard_lines)
+    started = time.monotonic()
+    ok = 0
+    for i, kp_id in enumerate(ids, 1):
+        if kp_id in done:
+            continue
+        try:
+            rec = _sanitize(build_record(client, args, skip, kp_id))
+        except Exception as e:  # noqa: BLE001
+            rec = {"kp_id": kp_id, "error": f"{type(e).__name__}: {e}", "fetched_at": utc_now()}
+        writer.write(rec)
+        ok += 1
+        if resume:
+            with done_path.open("a", encoding="utf-8") as f:
+                f.write(f"{kp_id}\n")
+        if verbose or i % 10 == 0:
+            title = (rec.get("film") or {}).get("title_ru") or "-"
+            print(f"[{i}/{len(ids)}] {kp_id}  {title}  (+{writer.count})", flush=True)
+
+    writer.close()
+    spent = time.monotonic() - started
+    print(f"\nГотово: {ok} тайтлов за {spent:.1f} с → {writer.path}")
+    print(f"Секции: {', '.join(sorted(sections)) or 'только карточка'}")
+    return 0
+
+
+# ---------------------------------------------------------------- interactive
+def ask(prompt: str, default: str = "") -> str:
+    val = input(prompt).strip()
+    return val or default
+
+
+def interactive() -> int:
+    print("=" * 60)
+    print("  R-Parser-Kinopoisk-Dump — что собирать?")
+    print("=" * 60)
+    print("  1. Всё (карточка + люди + серии + связи + факты + изображения)")
+    print("  2. Только карточка фильма")
+    print("  3. Карточка + люди (актёры/съёмочная группа)")
+    print("  4. Карточка + сезоны/серии")
+    print("  5. Карточка + связи (похожие/related)")
+    print("  6. Карточка + факты/киноляпы")
+    print("  7. Карточка + изображения (постер/кадры)")
+    print("  8. Свой набор разделов")
+    print("  0. Выход")
+    choice = ask("Выбор: ", "1")
+    if choice == "0":
+        return 0
+    presets = {
+        "1": set(ALL_SECTIONS),
+        "2": set(),
+        "3": {"staff"},
+        "4": {"seasons"},
+        "5": {"similar", "relations"},
+        "6": {"facts"},
+        "7": {"stills"},
+    }
+    if choice == "8":
+        print("Доступно:", ", ".join(ALL_SECTIONS))
+        sections = {s.strip() for s in ask("Через запятую: ").split(",") if s.strip()}
+    else:
+        sections = presets.get(choice, set(ALL_SECTIONS))
+
+    print("\nОткуда ID?")
+    print("  1. Ввести вручную")
+    print("  2. Из файла (по строке или JSONL с kp_id)")
+    print("  3. Из SQLite (kp_catalog.sqlite3): первые N")
+    src = ask("Выбор: ", "1")
+    if src == "2":
+        ids = ids_from_file(ask("Путь к файлу: "))
+    elif src == "3":
+        db = ask("Путь к kp_catalog.sqlite3: ", "../../Python/Telegram Bots/R_FilmsBot/kp_catalog.sqlite3")
+        n = int(ask("Сколько тайтлов: ", "100") or "100")
+        ids = ids_from_db(db, n)
+    else:
+        ids = parse_ids(ask("kp_id через запятую: "))
+    if not ids:
+        print("ID не заданы.")
+        return 1
+
+    out = Path(ask("Файл вывода [out.jsonl]: ", "out.jsonl"))
+    rps = float(ask("Запросов/с [6]: ", "6") or "6")
+    par = int(ask("Параллельно [8]: ", "8") or "8")
+    shard = int(ask("Строк в части (0 — без разбивки) [0]: ", "0") or "0")
+    return run(ids, sections, out, max_rps=rps, burst=12, parallel=par,
+               retries=3, resume=False, shard_lines=shard, verbose=True)
+
+
+def main(argv=None) -> int:
+    p = argparse.ArgumentParser(description="R-Parser-Kinopoisk-Dump")
+    src = p.add_mutually_exclusive_group()
+    src.add_argument("--ids", help="kp_id через запятую")
+    src.add_argument("--ids-file", help="файл со списком kp_id (или JSONL)")
+    src.add_argument("--from-db", help="SQLite-каталог: взять kp_id из kp_films")
+    p.add_argument("--limit", type=int, default=100, help="сколько из --from-db")
+    p.add_argument("--offset", type=int, default=0)
+    p.add_argument("--where", default="", help="доп. WHERE для --from-db")
+    p.add_argument("--sections", default="all",
+                   help="all | none | список через запятую из " + ",".join(ALL_SECTIONS))
+    p.add_argument("--out", "-o", default="out.jsonl")
+    p.add_argument("--shard-lines", type=int, default=0, help="строк в части (0 — не резать)")
+    p.add_argument("--max-rps", type=float, default=6.0)
+    p.add_argument("--burst", type=int, default=12)
+    p.add_argument("--parallel", type=int, default=8)
+    p.add_argument("--retries", type=int, default=3)
+    p.add_argument("--resume", action="store_true")
+    p.add_argument("--verbose", "-v", action="store_true")
+    args = p.parse_args(argv)
+
+    if not any([args.ids, args.ids_file, args.from_db]):
+        return interactive()
+
+    if args.ids:
+        ids = parse_ids(args.ids)
+    elif args.ids_file:
+        ids = ids_from_file(args.ids_file)
+    else:
+        ids = ids_from_db(args.from_db, args.limit, args.offset, where=args.where)
+
+    if args.sections == "all":
+        sections = set(ALL_SECTIONS)
+    elif args.sections == "none":
+        sections = set()
+    else:
+        sections = {s.strip() for s in args.sections.split(",") if s.strip()} & set(ALL_SECTIONS)
+
+    return run(ids, sections, Path(args.out), max_rps=args.max_rps, burst=args.burst,
+               parallel=args.parallel, retries=args.retries, resume=args.resume,
+               shard_lines=args.shard_lines, verbose=args.verbose)
+
+
+if __name__ == "__main__":
     try:
         sys.stdout.reconfigure(encoding="utf-8")
     except Exception:
         pass
-
-    p = argparse.ArgumentParser(
-        description="Fill kp_catalog.sqlite3 (HTML, Apollo v6).",
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog=__doc__,
-    )
-    p.add_argument("--id", action="append")
-    p.add_argument("--ids-file")
-    p.add_argument("--from-db", action="store_true")
-    p.add_argument("--ratings-only", action="store_true",
-                   help="16.3: обновить только оценки (rating_kp/imdb и "
-                        "счётчики), только для --id/--ids-file")
-    p.add_argument("--where", default="detail_status = 'pending'")
-    p.add_argument("--limit", type=int, default=0)
-    p.add_argument("--resume", action="store_true",
-                   help="продолжить с курсора sync_state(source='html'), "
-                        "пропуская уже обработанные kp_id")
-    p.add_argument("--progress-every", type=float, default=15.0,
-                   help="печатать строку прогресса раз в N секунд "
-                        "(0 — на каждый фильм, как раньше)")
-    p.add_argument("--shard", metavar="I/N",
-                   help="только kp_id %% N == I (0-based)")
-    p.add_argument("--db", default=None, metavar="PATH")
-    p.add_argument("--max-rps", type=float, default=6.0,
-                   help="глобальный лимит запросов/сек (default 6; "
-                        "4 — безопасно, 8+ — риск 429)")
-    p.add_argument("--burst", type=int, default=12,
-                   help="размер burst в token bucket (default 12)")
-    p.add_argument("--delay", type=float, default=None,
-                   help="устаревший: эквивалент --max-rps 1/delay. "
-                        "Игнорируется если задан --max-rps")
-    p.add_argument("--workers", type=int, default=6,
-                   help="потоков-фильмов (default 6)")
-    p.add_argument("--parallel", type=int, default=8,
-                   help="запросов одного фильма параллельно (default 8)")
-    p.add_argument("--retries", type=int, default=3)
-    p.add_argument("--max-requests", type=int, default=0)
-    p.add_argument("--no-warmup", action="store_true")
-    p.add_argument("--minimal", action="store_true")
-    p.add_argument("--full", action="store_true")
-    p.add_argument("--no-skip", action="store_true",
-                   help="игнорировать Apollo total — запрашивать ВСЕ страницы "
-                        "(медленнее, но 100%% как в API)")
-    p.add_argument("--skip", default="")
-    p.add_argument("--stills", action="store_true")
-    p.add_argument("--stills-limit", type=int, default=10)
-    p.add_argument("--studios", action="store_true")
-    p.add_argument("--with-episode-synopsis", action="store_true")
-    p.add_argument("--overwrite", action="store_true")
-    p.add_argument("--no-raw", action="store_true")
-    p.add_argument("--detail-status", choices=["skip", "ok", "pending"],
-                   default="skip")
-    p.add_argument("--apply", action="store_true")
-    p.add_argument("--backup", action="store_true")
-    p.add_argument("--verbose", "-v", action="store_true")
-    p.add_argument("--debug-html", action="store_true")
-    args = p.parse_args()
-
-    # --delay (deprecated) → --max-rps
-    if args.delay is not None and args.delay > 0:
-        args.max_rps = 1.0 / args.delay
-
-    if args.minimal:
-        skip = set(SKIPPABLE)
-    else:
-        skip = {x.strip() for x in args.skip.split(",") if x.strip()}
-        if not args.stills:
-            skip.add("stills")
-    unknown = skip - set(SKIPPABLE)
-    if unknown:
-        raise SystemExit(f"unknown --skip: {', '.join(sorted(unknown))}")
-
-    db_path = Path(args.db).expanduser() if args.db else DB_PATH
-    if not db_path.exists():
-        if not DB_PATH.exists():
-            raise SystemExit(f"no database: {db_path}")
-        print(f"creating {db_path} from schema of {DB_PATH}", flush=True)
-        _clone_schema(DB_PATH, db_path)
-    if not (args.id or args.ids_file or args.from_db):
-        raise SystemExit("choose --id, --ids-file or --from-db")
-    if args.ratings_only and args.from_db:
-        raise SystemExit("--ratings-only: используйте --id/--ids-file, "
-                         "а не --from-db (полный проход не нужен)")
-
-    if args.shard:
-        try:
-            i_s, n_s = args.shard.split("/")
-            i, n = int(i_s), int(n_s)
-            assert 0 <= i < n
-        except (ValueError, AssertionError):
-            raise SystemExit(f"bad --shard: {args.shard!r}")
-        clause = f"kp_id % {n} = {i}"
-        args.where = (f"({args.where}) AND {clause}"
-                      if args.where else clause)
-        print(f"shard: {i}/{n} -> {clause}", flush=True)
-
-    conn = sqlite3.connect(db_path, timeout=60)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA foreign_keys = ON")
-    conn.execute("PRAGMA busy_timeout = 60000")
-    conn.execute("PRAGMA journal_mode = WAL")
-    conn.execute("PRAGMA synchronous = OFF")
-    conn.execute("PRAGMA cache_size = -8000")
-    conn.execute("PRAGMA temp_store = MEMORY")
-    conn.execute("PRAGMA wal_autocheckpoint = 20000")
-
-    client = HtmlClient(max_rps=args.max_rps, burst=args.burst,
-                        retries=args.retries,
-                        max_requests=args.max_requests,
-                        warmup=not args.no_warmup,
-                        debug_html=args.debug_html)
-    ids = collect_ids(conn, args)
-    if args.resume:
-        cursor = load_cursor(conn)
-        if cursor is not None:
-            before = len(ids)
-            ids = [i for i in ids if i > cursor]
-            print(f"resume: cursor={cursor}, skipped {before - len(ids)} ids",
-                  flush=True)
-        else:
-            print("resume: no cursor in sync_state, starting from the top",
-                  flush=True)
-    print(f"db: {db_path}", flush=True)
-    print(f"films: {len(ids)}"
-          + ("  (dry run)" if not args.apply else ""), flush=True)
-    print(f"skip: {', '.join(sorted(skip)) or '-'}", flush=True)
-    print(f"mode: workers={args.workers}, parallel={args.parallel}, "
-          f"max-rps={args.max_rps:.1f}, burst={args.burst}",
-          flush=True)
-
-    if args.apply and args.backup:
-        BACKUP_DIR.mkdir(parents=True, exist_ok=True)
-        target = (BACKUP_DIR /
-                  f"kp_catalog_{datetime.now():%Y%m%d_%H%M%S}.sqlite3")
-        dest = sqlite3.connect(target)
-        try:
-            conn.backup(dest)
-        finally:
-            dest.close()
-        print(f"backup: {target}", flush=True)
-
-    stats = {k: 0 for k in ("ok", "not_found", "errors", "captcha",
-                            "blocked", "apollo_full", "apollo_mini",
-                            "apollo_fail", "skipped_pages",
-                            "credits", "seasons", "episodes", "similar",
-                            "facts", "images", "raw", "series",
-                            "rating_fields")}
-    LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
-    log = LOG_PATH.open("a", encoding="utf-8") if args.apply else None
-
-    pool = ThreadPoolExecutor(max_workers=max(1, args.workers),
-                              thread_name_prefix="kp-html")
-    BATCH = max(4, args.workers * 3)
-    pending: dict = {}
-    id_iter = iter(ids)
-    done = 0
-    total = len(ids)
-    stop = False
-    last_cursor = None
-    started = time.monotonic()
-    last_progress = started
-    last_apply = started
-    if args.apply and total:
-        save_state(conn, total=total, processed=0, cursor=None,
-                   status="running",
-                   notes=f"where={args.where}; workers={args.workers}; "
-                         f"parallel={args.parallel}; rps={args.max_rps}")
-
-    def _fill_pending():
-        while not stop and len(pending) < BATCH:
-            try:
-                nxt = next(id_iter)
-            except StopIteration:
-                return
-            pending[pool.submit(fetch_film, client, args, skip, nxt)] = nxt
-
-    try:
-        _fill_pending()
-        while pending and not stop:
-            finished, _ = wait(pending, return_when=FIRST_COMPLETED)
-            for future in finished:
-                if stop:
-                    break
-                kp_id = pending.pop(future)
-                done += 1
-                if args.verbose or args.progress_every <= 0:
-                    print(f"[{done}/{total}] {kp_id}", end=" ", flush=True)
-                else:
-                    now_m = time.monotonic()
-                    if now_m - last_progress >= args.progress_every:
-                        elapsed = max(0.001, now_m - started)
-                        rate = done / elapsed
-                        eta = (total - done) / rate if rate > 0 else None
-                        print(f"[{done}/{total} {done * 100.0 / max(1, total):5.1f}%]"
-                              f" {kp_id}"
-                              f" {rate:5.2f} films/s"
-                              f" eta {format_eta(eta)}"
-                              f" ok={stats['ok']} 404={stats['not_found']}"
-                              f" err={stats['errors']}"
-                              f" series={stats['series']}",
-                              flush=True)
-                        last_progress = now_m
-                    elif now_m - last_apply >= 30.0 and args.apply:
-                        save_state(conn, total=total, processed=done,
-                                   cursor=last_cursor, status="running",
-                                   notes=f"where={args.where}")
-                        last_apply = now_m
-                try:
-                    result = future.result()
-                except CaptchaHit as e:
-                    stats["captcha"] += 1
-                    print(f"captcha/antibot: {e}", flush=True)
-                    stop = True
-                    for f in list(pending):
-                        f.cancel()
-                    pending.clear()
-                    break
-                except BudgetExceeded as e:
-                    print(f"\nstopped: {e}", flush=True)
-                    stop = True
-                    for f in list(pending):
-                        f.cancel()
-                    pending.clear()
-                    break
-                except SystemExit:
-                    raise
-                except Exception as e:
-                    stats["errors"] += 1
-                    print(f"error: {e}", flush=True)
-                    if args.apply:
-                        try:
-                            conn.execute(
-                                "INSERT INTO import_errors (kp_id, source, "
-                                "stage, error) VALUES (?, 'kinopoisk-html', "
-                                "'api', ?)", (kp_id, str(e)[:800]))
-                            conn.commit()
-                        except sqlite3.Error:
-                            pass
-                    continue
-
-                if result.get("not_found"):
-                    stats["not_found"] += 1
-                    last_cursor = (kp_id if last_cursor is None
-                                   else max(last_cursor, kp_id))
-                    print(f"not found: {kp_id}", flush=True)
-                    if args.apply:
-                        conn.execute(
-                            "INSERT INTO import_errors (kp_id, source, stage, "
-                            "http_status, error) VALUES (?, 'kinopoisk-html', "
-                            "'api', 404, 'film not found')", (kp_id,))
-                        conn.commit()
-                    continue
-
-                if result.get("is_series"):
-                    stats["series"] += 1
-                strat = result.get("apollo_strategy", "fail")
-                if strat == "full_dict":
-                    stats["apollo_full"] += 1
-                elif strat == "mini":
-                    stats["apollo_mini"] += 1
-                else:
-                    stats["apollo_fail"] += 1
-
-                # Сколько страниц мы НЕ запросили благодаря skip
-                flags = result.get("apollo_flags") or {}
-                skipped = sum(1 for k in
-                              ("facts_total", "bloopers_total",
-                               "related_movies_total", "seasons_total",
-                               "episodes_total")
-                              if flags.get(k) == 0)
-                if not flags.get("has_main_trailer"):
-                    skipped += 1
-                stats["skipped_pages"] += skipped
-
-                if not args.apply:
-                    # 16.3: в режиме оценок dry-run показывает только их,
-                    # чтобы «would fill 24 fields» не пугал лишними полями.
-                    if args.ratings_only:
-                        changed = ratings_to_update(conn, kp_id,
-                                                    result["values"])
-                        stats["rating_fields"] += len(changed)
-                        if args.verbose or args.progress_every <= 0:
-                            print(f"would update ratings: "
-                                  f"{', '.join(changed) or '—'}", flush=True)
-                        stats["ok"] += 1
-                        continue
-                    filled_list = [k for k, v in result["values"].items()
-                                   if not k.startswith("_")
-                                   and v not in (None, "", [], {})
-                                   and not is_placeholder(k, v)]
-                    empty_list = [k for k in FILL_FIELDS
-                                  if k not in filled_list]
-                    if args.verbose or args.progress_every <= 0:
-                        print(f"would fill {len(filled_list)} fields, "
-                              f"{len(result['credits'])} credits, "
-                              f"{len(result['seasons'])}s/"
-                              f"{len(result['episodes'])}e, "
-                              f"{len(result['similar']) if result['similar_fetched'] else 0} "
-                              f"related, apollo={strat}, skipped={skipped}",
-                              flush=True)
-                    if args.verbose:
-                        print(f"    filled: {', '.join(filled_list)}", flush=True)
-                        print(f"    empty:  {', '.join(empty_list) or '-'}", flush=True)
-                        for f in ("duration_minutes", "rating_kp",
-                                  "rating_kp_count", "rating_imdb",
-                                  "rating_imdb_count", "age_rating",
-                                  "poster_url", "trailer_url"):
-                            print(f"    {f} = {result['values'].get(f)!r}",
-                                  flush=True)
-                    # накапливаем в dry-run, чтобы summary был корректным
-                    stats["credits"] += len(result["credits"])
-                    stats["seasons"] += len(result["seasons"])
-                    stats["episodes"] += len(result["episodes"])
-                    if result["similar_fetched"]:
-                        stats["similar"] += len(result["similar"])
-                    if result["facts"] is not None:
-                        stats["facts"] += len(result["facts"])
-                    stats["images"] += len(result["images"])
-                    stats["ok"] += 1
-                    continue
-
-                # 16.3: точечный режим — трогаем только оценки.
-                if args.ratings_only:
-                    try:
-                        with conn:
-                            changed = update_ratings(conn, kp_id,
-                                                     result["values"])
-                    except Exception as e:
-                        stats["errors"] += 1
-                        print(f"db error: {e}", flush=True)
-                        continue
-                    stats["ok"] += 1
-                    stats["rating_fields"] += len(changed)
-                    last_cursor = (kp_id if last_cursor is None
-                                   else max(last_cursor, kp_id))
-                    if args.verbose or args.progress_every <= 0:
-                        print(f"ok: ratings {', '.join(changed) or '—'}",
-                              flush=True)
-                    if log:
-                        log.write(json.dumps({
-                            "at": utc_now(), "kp_id": kp_id,
-                            "ratings_only": True, "fields": changed,
-                        }, ensure_ascii=False) + "\n")
-                        log.flush()
-                    continue
-
-                try:
-                    with conn:
-                        changed = apply_film(
-                            conn, kp_id, result["values"], args.overwrite,
-                            result["raw_path"], result["raw_sha256"])
-                        c_added = apply_credits(conn, kp_id, result["credits"],
-                                                args.overwrite)
-                        s_added = e_added = 0
-                        if result["seasons"] or result["episodes"]:
-                            s_added = apply_seasons(conn, kp_id,
-                                                    result["seasons"],
-                                                    args.overwrite)
-                            e_added = apply_episodes(conn, kp_id,
-                                                     result["episodes"],
-                                                     args.overwrite)
-                        sim_added = (apply_similar(conn, kp_id,
-                                                    result["similar"],
-                                                    args.overwrite)
-                                     if result["similar_fetched"] else 0)
-                        # facts: вызываем даже если None (при overwrite очищает старые)
-                        f_added = 0
-                        if result["facts"] is not None:
-                            f_added = apply_facts(conn, kp_id,
-                                                   result["facts"],
-                                                   args.overwrite)
-                        elif args.overwrite:
-                            apply_facts(conn, kp_id, [], True)
-                        im_added = apply_images(conn, kp_id, result["images"],
-                                                args.overwrite,
-                                                keep_stills=result["keep_stills"])
-                        conn.execute(
-                            "UPDATE kp_films SET detail_status = ?, "
-                            "updated_at = ?, data_version = data_version + 1 "
-                            "WHERE kp_id = ?",
-                            (args.detail_status, utc_now(), kp_id))
-                except Exception as e:
-                    stats["errors"] += 1
-                    print(f"db error: {e}", flush=True)
-                    continue
-
-                stats["ok"] += 1
-                stats["credits"] += c_added
-                stats["seasons"] += s_added
-                stats["episodes"] += e_added
-                stats["similar"] += sim_added
-                stats["facts"] += f_added
-                stats["images"] += im_added
-                if result["raw_path"]:
-                    stats["raw"] += 1
-                last_cursor = kp_id if last_cursor is None else max(last_cursor, kp_id)
-                if args.verbose or args.progress_every <= 0:
-                    print(f"ok: {len(changed)} fields, {c_added} credits, "
-                          f"{s_added}s/{e_added}e, {sim_added} related, "
-                          f"skipped={skipped}",
-                          flush=True)
-                if log:
-                    log.write(json.dumps({
-                        "at": utc_now(), "kp_id": kp_id,
-                        "fields": changed, "credits": c_added,
-                        "seasons": s_added, "episodes": e_added,
-                        "similar": sim_added, "facts": f_added,
-                        "images": im_added, "apollo_strategy": strat,
-                        "skipped_pages": skipped,
-                        "is_series": result.get("is_series", False),
-                    }, ensure_ascii=False) + "\n")
-                    log.flush()
-
-            if not stop:
-                _fill_pending()
-    except KeyboardInterrupt:
-        stop = True
-        print("\ninterrupted by user: saving resume point...", flush=True)
-        for f in list(pending):
-            f.cancel()
-        pending.clear()
-    finally:
-        pool.shutdown(wait=True, cancel_futures=True)
-        if log:
-            log.close()
-        if args.apply:
-            save_state(conn, total=total, processed=done,
-                       cursor=last_cursor,
-                       status="done" if done >= total else "paused",
-                       notes="where=%s; %s" % (
-                           args.where,
-                           json.dumps(stats, ensure_ascii=False)))
-        conn.close()
-
-    print("\n== summary ==", flush=True)
-    print(f"requests: {client.requests}", flush=True)
-    print(f"captcha hits: {client.captcha_hits}", flush=True)
-    print(f"antibot blocks: {client.blocked_hits}", flush=True)
-    for k, v in stats.items():
-        print(f"  {k:<14}: {v}", flush=True)
-    if not args.apply:
-        print("\ndry run: nothing was written (add --apply)", flush=True)
-    return 0
-
-
-if __name__ == "__main__":
-    sys.exit(main())
+    raise SystemExit(main())
