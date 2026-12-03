@@ -26,6 +26,7 @@ catalog*.txt
 watch*.jsonl
 ext*.jsonl
 mini*.jsonl
+bench*.jsonl
 external_ids_cache.jsonl
 *.jsonl.done
 

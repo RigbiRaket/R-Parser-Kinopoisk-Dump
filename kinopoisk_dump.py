@@ -512,9 +512,8 @@ class HtmlClient:
         self.blocked_hits = 0
         self._lock = threading.Lock()
         self._local = threading.local()
-        # Token bucket
-        self._tokens = float(self.burst)
-        self._last_refill = time.monotonic()
+        # Rate limiter: очередь слотов (с начальным burst)
+        self._next_slot = time.monotonic() - (self.burst - 1) / self.max_rps
         self._cooldown_until = 0.0
 
     def _make_session(self) -> requests.Session:
@@ -584,26 +583,16 @@ class HtmlClient:
             self.requests += 1
 
     def _throttle(self):
-        """Token bucket: 1 токен = 1 запрос. max_rps глобально."""
-        wait_s = 0.0
+        """Очередь слотов: строго max_rps в среднем, burst — стартовый запас.
+
+        Каждый поток резервирует свой слот под общим локом, поэтому при
+        параллельных запросах лимит не «переливается».
+        """
         with self._lock:
             now = time.monotonic()
-            if now < self._cooldown_until:
-                wait_s = self._cooldown_until - now
-            else:
-                elapsed = now - self._last_refill
-                if elapsed > 0:
-                    self._tokens = min(self.burst,
-                                       self._tokens + elapsed * self.max_rps)
-                    self._last_refill = now
-                if self._tokens >= 1.0:
-                    self._tokens -= 1.0
-                    return
-                # Токенов нет — резервируем всё, что есть, и ждём
-                wait_s = (1.0 - self._tokens) / self.max_rps
-                self._tokens = 0.0
-                self._last_refill = now + wait_s
-
+            slot = max(now, self._next_slot, self._cooldown_until)
+            self._next_slot = slot + 1.0 / self.max_rps
+        wait_s = slot - now
         if wait_s > 0:
             time.sleep(wait_s)
 
@@ -3584,6 +3573,7 @@ class ShardWriter:
         self.count = 0
         self.part = 0
         self.fh = None
+        self._lock = threading.Lock()
         self._open()
 
     def _open(self):
@@ -3596,17 +3586,19 @@ class ShardWriter:
         self.path = path
 
     def write(self, record: dict):
-        self.fh.write(json.dumps(record, ensure_ascii=False) + "\n")
-        self.fh.flush()
-        self.count += 1
-        if self.shard_lines and self.count % self.shard_lines == 0:
-            self.fh.close()
-            self.part += 1
-            self._open()
+        with self._lock:
+            self.fh.write(json.dumps(record, ensure_ascii=False) + "\n")
+            self.fh.flush()
+            self.count += 1
+            if self.shard_lines and self.count % self.shard_lines == 0:
+                self.fh.close()
+                self.part += 1
+                self._open()
 
     def close(self):
-        if self.fh:
-            self.fh.close()
+        with self._lock:
+            if self.fh:
+                self.fh.close()
 
 
 # ---------------------------------------------------------------- run
@@ -3617,13 +3609,23 @@ def run(ids: list[int], sections: set, out: Path, *,
         gallery_pages: int = 1, persons_limit: int = 0,
         filmography_full: bool = False, filmography_pages: int = 0) -> int:
     skip = set(ALL_SECTIONS) - sections
-    gql_session = None
+    need_gql = False
     if "facts" in sections and facts_source == "graphql":
         skip.add("facts")  # HTML-факты пусты: берём через GraphQL
-        gql_session = requests.Session()
-        gql_session.headers.update(TRIVIAS_HEADERS)
+        need_gql = True
     elif facts_source == "none":
         skip.add("facts")
+    gql_local = threading.local()
+
+    def _gql_session():
+        if not need_gql:
+            return None
+        sess = getattr(gql_local, "sess", None)
+        if sess is None:
+            sess = requests.Session()
+            sess.headers.update(TRIVIAS_HEADERS)
+            gql_local.sess = sess
+        return sess
     args = argparse.Namespace(
         verbose=verbose, parallel=max(1, parallel), stills_limit=10,
         no_raw=True, no_skip=False, with_episode_synopsis=False,
@@ -3643,29 +3645,49 @@ def run(ids: list[int], sections: set, out: Path, *,
 
     writer = ShardWriter(out, shard_lines)
     started = time.monotonic()
+    total = len(ids)
     ok = 0
-    for i, kp_id in enumerate(ids, 1):
+    done_count = 0
+    counters_lock = threading.Lock()
+
+    def worker(kp_id: int):
+        nonlocal ok, done_count
         if kp_id in done:
-            continue
+            return
         try:
             rec = _sanitize(build_record(client, args, skip, kp_id,
-                                         gql_session=gql_session,
+                                         gql_session=_gql_session(),
                                          facts_source=facts_source))
         except Exception as e:  # noqa: BLE001
-            rec = {"kp_id": kp_id, "error": f"{type(e).__name__}: {e}", "fetched_at": utc_now()}
-        writer.write(rec)
-        ok += 1
-        if resume:
-            with done_path.open("a", encoding="utf-8") as f:
-                f.write(f"{kp_id}\n")
-        if verbose or i % 10 == 0:
+            rec = {"kp_id": kp_id, "error": f"{type(e).__name__}: {e}",
+                   "fetched_at": utc_now()}
+        with counters_lock:
+            writer.write(rec)
+            ok += 1
+            done_count += 1
+            n = done_count
+            if resume:
+                with done_path.open("a", encoding="utf-8") as f:
+                    f.write(f"{kp_id}\n")
+        if verbose or n % 10 == 0:
             title = (rec.get("film") or {}).get("title_ru") or "-"
-            print(f"[{i}/{len(ids)}] {kp_id}  {title}  (+{writer.count})", flush=True)
+            print(f"[{n}/{total}] {kp_id}  {title}  (+{n})", flush=True)
+
+    workers = max(1, int(parallel))
+    if workers == 1:
+        for kp_id in ids:
+            worker(kp_id)
+    else:
+        with ThreadPoolExecutor(max_workers=workers) as ex:
+            list(ex.map(worker, ids))
 
     writer.close()
     spent = time.monotonic() - started
+    rps = (client.requests / spent) if spent > 0 else 0.0
     print(f"\nГотово: {ok} тайтлов за {spent:.1f} с → {writer.path}")
     print(f"Секции: {', '.join(sorted(sections)) or 'только карточка'}")
+    print(f"Запросов: {client.requests} | ~{rps:.1f} rps | "
+          f"блокировок: {client.blocked_hits}, капч: {client.captcha_hits}")
     return 0
 
 
