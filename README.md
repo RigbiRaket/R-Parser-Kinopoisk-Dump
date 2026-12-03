@@ -57,6 +57,10 @@ python kinopoisk_dump.py --ids-file ids.txt --sections staff -o out.jsonl --shar
 python kinopoisk_dump.py --search "матрица" -o search.jsonl
 python kinopoisk_dump.py --search "друзья" --search-ids -o ids.txt
 python kinopoisk_dump.py --search "матрица" --search-limit 5 --search-parse -o out.jsonl
+python kinopoisk_dump.py --list top250 -o top250.jsonl
+python kinopoisk_dump.py --list popular --list-ids -o ids.txt
+python kinopoisk_dump.py --dictionaries -o dictionaries.jsonl
+python kinopoisk_dump.py --random --random-count 3 -o random.jsonl
 ```
 
 Флаги: `--sections all|none|staff,seasons,images,facts,studios,awards,reviews,keywords,videos,gallery,...`,
@@ -65,6 +69,7 @@ python kinopoisk_dump.py --search "матрица" --search-limit 5 --search-par
 `--gallery-pages N` (0 — все страницы каждого типа),
 `--persons-limit N` (0 — все персоны из титров),
 `--filmography-full`, `--filmography-pages N` (0 — все).
+Режимы: `--search`, `--list`, `--dictionaries`, `--random` (см. ниже).
 
 ### Поиск тайтлов
 
@@ -80,6 +85,17 @@ python kinopoisk_dump.py --search "матрица" --search-limit 5 --search-par
 - `--search-parse` — сразу собрать полные карточки найденных тайтлов.
 
 В интерактивном меню поиск доступен как пункт **«4. Поиск по названию»**.
+
+### Подборки, справочники, random
+
+- `--list NAME` — подборка с `/lists/...`: `top250`, `popular`, `series/top250`
+  и любые другие пути (`--list movies/top250`).
+  Флаги: `--list-limit N`, `--list-ids` (только `kp_id`), `--list-parse`
+  (сразу полный сбор).
+- `--dictionaries` — справочники с формы расширенного поиска `/s/`:
+  жанры, страны, годы, MPAA, типы контента (JSONL: `dict_type`, `id`, `name`).
+- `--random` — случайные тайтлы: из БД (`--from-db`) или, если БД нет, из Top-250.
+  `--random-count N` (по умолчанию 1).
 
 ## Формат JSONL
 

@@ -67,6 +67,9 @@ NAME_PAGE = BASE + "/name/{id}/"
 SEARCH_PAGE = BASE + "/s/type/film/list/1/find/{query}/order/{sort}/page/{page}/"
 SEARCH_SORTS = ("relevant", "name", "rating", "year")
 SEARCH_POSTER_BASE = "https://st.kp.yandex.net"
+LIST_URL = BASE + "/lists/{path}/"
+LIST_PAGE_SIZE = 50
+DICT_PAGE = BASE + "/s/"
 
 # --- GraphQL: факты/киноляпы (тот же запрос, что отправляет сайт; allowlist) ---
 TRIVIAS_URL = "https://graphql.kinopoisk.ru/graphql/?operationName=FilmTrivias"
@@ -2249,6 +2252,179 @@ def search_titles(query: str, *, sort: str = "relevant", limit: int = 0,
     return rows[:limit] if limit else rows
 
 
+def parse_list_page(html: str) -> list[dict]:
+    """Краткие карточки со страницы подборки `/lists/...`."""
+    soup = BeautifulSoup(html, "lxml")
+    rows: list[dict] = []
+    seen: set[int] = set()
+    for el in soup.select('[data-test-id="movie-list-item"]'):
+        href = kind = None
+        mid = None
+        for a in el.select("a[href]"):
+            m = re.match(r"^/(film|series)/(\d+)/", a["href"])
+            if m:
+                href, kind, mid = a["href"], m.group(1), int(m.group(2))
+                break
+        if not href or mid is None or mid in seen:
+            continue
+        seen.add(mid)
+
+        title_el = el.select_one('span[class*="mainTitle"]')
+        sec_title = el.select_one('span[class*="secondaryTitle"]')
+        sec_text = el.select_one('span[class*="secondaryText"]')
+        rank_el = el.select_one('[class*="position"]')
+        info = [x.get_text(" ", strip=True)
+                for x in el.select('[class*="truncatedText"]')]
+
+        sec_txt = sec_text.get_text(" ", strip=True) if sec_text else ""
+        ym = re.search(r"(\d{4})", sec_txt)
+        year = int(ym.group(1)) if ym else None
+        duration = None
+        dm = re.search(r"(\d+)\s*ч\s*(\d+)\s*мин", sec_txt)
+        if dm:
+            duration = int(dm.group(1)) * 60 + int(dm.group(2))
+        else:
+            dm = re.search(r"(\d+)\s*мин", sec_txt)
+            if dm:
+                duration = int(dm.group(1))
+
+        countries: list[str] = []
+        genres: list[str] = []
+        director = None
+        actors: list[str] = []
+        if info:
+            main = info[0]
+            if "Режиссёр:" in main:
+                left, director = main.split("Режиссёр:", 1)
+                director = director.strip(" .")
+            else:
+                left = main
+            parts = [p.strip() for p in left.split("•") if p.strip()]
+            if parts:
+                countries = [parts[0]]
+            if len(parts) > 1:
+                genres = [g.strip() for g in parts[1].split(",") if g.strip()]
+        if len(info) > 1 and info[1].startswith("В ролях:"):
+            actors = [a.strip() for a in info[1][len("В ролях:"):].split(",")
+                      if a.strip()]
+
+        poster = None
+        img = el.select_one("img")
+        if img is not None:
+            poster = _abs_url(img.get("src"))
+
+        rating = None
+        rv = el.select_one('[class*="kinopoiskValue"]')
+        if rv is not None:
+            rm = re.search(r"\d+[.,]\d+", rv.get_text(" ", strip=True))
+            if rm:
+                rating = float(rm.group(0).replace(",", "."))
+
+        rank_txt = rank_el.get_text(strip=True) if rank_el else ""
+        rows.append({
+            "kp_id": mid,
+            "content_type": "series" if kind == "series" else "film",
+            "rank": int(rank_txt) if rank_txt.isdigit() else None,
+            "title_ru": title_el.get_text(" ", strip=True) if title_el else None,
+            "title_original": (sec_title.get_text(" ", strip=True)
+                               if sec_title else None),
+            "year": year,
+            "duration_minutes": duration,
+            "rating_kp": rating,
+            "countries": countries or None,
+            "genres": genres or None,
+            "directors": [director] if director else None,
+            "actors": actors or None,
+            "poster_url": poster,
+            "url": f"{BASE}/{kind}/{mid}/",
+            "order_no": len(rows) + 1,
+        })
+    return rows
+
+
+def fetch_list(name: str, *, limit: int = 0, client=None,
+               per_page: int = LIST_PAGE_SIZE) -> list[dict]:
+    """Подборка Кинопоиска (`top250`, `popular`, `series/top250`, …)."""
+    if client is None:
+        client = HtmlClient(max_rps=3, burst=3)
+    path = name if "/" in name else f"movies/{name}"
+    rows: list[dict] = []
+    seen: set[int] = set()
+    page = 1
+    while True:
+        url = LIST_URL.format(path=path) + (f"?page={page}" if page > 1 else "")
+        html = client.get(url)
+        if not html:
+            break
+        batch = parse_list_page(html)
+        new = [r for r in batch if r["kp_id"] not in seen]
+        for r in new:
+            seen.add(r["kp_id"])
+        rows.extend(new)
+        if limit and len(rows) >= limit:
+            break
+        if not batch or len(batch) < per_page:
+            break
+        page += 1
+        if page > 50:
+            break
+    for i, r in enumerate(rows, 1):
+        r["order_no"] = i
+    return rows[:limit] if limit else rows
+
+
+def parse_dictionaries(html: str) -> list[dict]:
+    """Справочники (жанры, страны, годы, MPAA, типы) с формы `/s/`."""
+    soup = BeautifulSoup(html, "lxml")
+    mapping = {
+        "m_act[genre][]": "genre",
+        "m_act[country]": "country",
+        "m_act[mpaa]": "mpaa",
+        "m_act[from_year]": "year",
+    }
+    rows: list[dict] = []
+    seen: set[tuple] = set()
+    for sel in soup.find_all("select"):
+        name = sel.get("name") or sel.get("id")
+        dtype = mapping.get(name)
+        if dtype is None and name == "m_act[content_find]":
+            dtype = "content_type"
+        if not dtype:
+            continue
+        for opt in sel.find_all("option"):
+            val = opt.get("value")
+            if not val:
+                continue
+            label = clean(opt.get_text(" ", strip=True)) or val
+            key = (dtype, str(val))
+            if key in seen:
+                continue
+            seen.add(key)
+            rows.append({"dict_type": dtype, "id": str(val), "name": label,
+                         "order_no": len(rows) + 1})
+    return rows
+
+
+def random_ids_from_db(db_path: str, n: int) -> list[int]:
+    uri = f"file:{Path(db_path).as_posix()}?mode=ro"
+    con = sqlite3.connect(uri, uri=True)
+    try:
+        return [int(r[0]) for r in
+                con.execute("SELECT kp_id FROM kp_films ORDER BY RANDOM() LIMIT ?",
+                            (max(1, n),))]
+    finally:
+        con.close()
+
+
+def write_brief(rows: list[dict], out: Path, *, ids_only: bool = False) -> None:
+    if ids_only:
+        out.write_text("".join(f"{r['kp_id']}\n" for r in rows), encoding="utf-8")
+        return
+    with out.open("w", encoding="utf-8", newline="\n") as f:
+        for r in rows:
+            f.write(json.dumps(r, ensure_ascii=False) + "\n")
+
+
 def _person_date(node) -> str | None:
     if isinstance(node, dict):
         return str(node.get("date") or "")[:10] or None
@@ -3326,9 +3502,23 @@ def main(argv=None) -> int:
                    help="вывести только kp_id (по одному в строке)")
     p.add_argument("--search-parse", action="store_true",
                    help="сразу собрать полные карточки найденных тайтлов")
+    p.add_argument("--list", help="подборка: top250, popular, series/top250, …")
+    p.add_argument("--list-limit", type=int, default=0,
+                   help="сколько из подборки (0 — все)")
+    p.add_argument("--list-ids", action="store_true",
+                   help="вывести только kp_id подборки")
+    p.add_argument("--list-parse", action="store_true",
+                   help="сразу собрать полные карточки подборки")
+    p.add_argument("--dictionaries", action="store_true",
+                   help="справочники: жанры, страны, годы, MPAA, типы")
+    p.add_argument("--random", action="store_true",
+                   help="случайные тайтлы (из БД или Top-250)")
+    p.add_argument("--random-count", type=int, default=1,
+                   help="сколько случайных тайтлов")
     args = p.parse_args(argv)
 
-    if not any([args.ids, args.ids_file, args.from_db, args.search]):
+    if not any([args.ids, args.ids_file, args.from_db, args.search,
+                args.list, args.dictionaries, args.random]):
         return interactive()
 
     if args.sections == "all":
@@ -3348,6 +3538,46 @@ def main(argv=None) -> int:
         filmography_pages=args.filmography_pages,
     )
 
+    if args.dictionaries:
+        dclient = HtmlClient(max_rps=args.max_rps, burst=args.burst)
+        dh = dclient.get(DICT_PAGE)
+        rows = parse_dictionaries(dh) if dh else []
+        out = Path(args.out)
+        write_brief(rows, out)
+        print(f"Справочников: {len(rows)} → {out}")
+        return 0
+
+    if args.list:
+        lclient = HtmlClient(max_rps=args.max_rps, burst=args.burst)
+        found = fetch_list(args.list, limit=args.list_limit, client=lclient)
+        if not found:
+            print("Ничего не найдено")
+            return 1
+        if args.list_parse:
+            print(f"Найдено {len(found)}, собираю полные карточки…")
+            return run([r["kp_id"] for r in found], sections,
+                       Path(args.out), **run_kwargs)
+        write_brief(found, Path(args.out), ids_only=args.list_ids)
+        print(f"Найдено {len(found)} → {args.out}")
+        return 0
+
+    if args.random:
+        n = max(1, args.random_count)
+        db = args.from_db or str(DB_PATH)
+        ids: list[int] = []
+        if Path(db).exists():
+            ids = random_ids_from_db(db, n)
+        else:
+            rclient = HtmlClient(max_rps=args.max_rps, burst=args.burst)
+            pool = fetch_list("top250", client=rclient)
+            if pool:
+                ids = [r["kp_id"] for r in random.sample(pool, min(n, len(pool)))]
+        if not ids:
+            print("Не удалось выбрать случайные тайтлы")
+            return 1
+        print("Случайные:", ", ".join(map(str, ids)))
+        return run(ids, sections, Path(args.out), **run_kwargs)
+
     if args.search:
         sclient = HtmlClient(max_rps=args.max_rps, burst=args.burst)
         found = search_titles(args.search, sort=args.search_sort,
@@ -3359,15 +3589,8 @@ def main(argv=None) -> int:
             print(f"Найдено {len(found)}, собираю полные карточки…")
             return run([r["kp_id"] for r in found], sections,
                        Path(args.out), **run_kwargs)
-        out = Path(args.out)
-        if args.search_ids:
-            out.write_text("".join(f"{r['kp_id']}\n" for r in found),
-                           encoding="utf-8")
-        else:
-            with out.open("w", encoding="utf-8", newline="\n") as f:
-                for r in found:
-                    f.write(json.dumps(r, ensure_ascii=False) + "\n")
-        print(f"Найдено {len(found)} → {out}")
+        write_brief(found, Path(args.out), ids_only=args.search_ids)
+        print(f"Найдено {len(found)} → {args.out}")
         return 0
 
     if args.ids:

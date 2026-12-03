@@ -17,6 +17,10 @@ smoke*.jsonl
 one.jsonl
 search*.jsonl
 search*.txt
+list*.jsonl
+list*.txt
+dict*.jsonl
+random*.jsonl
 *.jsonl.done
 
 # Локальный журнал изменений
