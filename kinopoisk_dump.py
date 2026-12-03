@@ -1736,7 +1736,10 @@ def parse_facts_page(html: str, default_type: str = "fact") -> list[dict]:
 def parse_studios_page(html: str) -> list[str]:
     soup = BeautifulSoup(html, "lxml")
     names: list[str] = []
-    for a in soup.find_all("a", href=re.compile(r"/studio/\d+")):
+    # Старая страница /film/{id}/studio/: ссылки вида
+    # /lists/m_act[studio]/32/ (плюс запасной вариант /studio/32/).
+    href_re = re.compile(r"/(?:studio|lists/m_act\[studio\])/\d+")
+    for a in soup.find_all("a", href=href_re):
         name = clean(a.get_text(" ", strip=True))
         if name and name not in names:
             names.append(name)
