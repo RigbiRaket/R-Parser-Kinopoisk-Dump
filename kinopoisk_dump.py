@@ -518,6 +518,7 @@ class HtmlClient:
         self.requests = 0
         self.captcha_hits = 0
         self.blocked_hits = 0
+        self.rate_limited = 0
         self._lock = threading.Lock()
         self._local = threading.local()
         # Прогрев: один раз на процесс, cookies раздаём новым сессиям
@@ -668,6 +669,8 @@ class HtmlClient:
 
             if r.status_code in (429, 403):
                 wait_s = int(r.headers.get("Retry-After", "0") or 0) or (8 * attempt)
+                with self._lock:
+                    self.rate_limited += 1
                 self._on_throttle()
                 self._cooldown(wait_s)
                 print(f"    ⏳ HTTP {r.status_code} на {url}, пауза {wait_s}с",
@@ -3885,6 +3888,7 @@ def run(ids: list[int], sections: set, out: Path, *,
     print(f"Запросов: {client.requests} | ~{rps:.1f} rps | "
           f"лимит: {client.current_rps:.1f} "
           f"({'adaptive' if client.adaptive else 'fixed'}) | "
+          f"429/403: {client.rate_limited} | "
           f"блокировок: {client.blocked_hits}, капч: {client.captcha_hits}")
     if person_cache.enabled:
         print(f"Персоны: кэш hits {person_cache.hits}, misses {person_cache.misses}")
@@ -3983,8 +3987,8 @@ def main(argv=None) -> int:
                    help="all | none | список через запятую из " + ",".join(ALL_SECTIONS))
     p.add_argument("--out", "-o", default="out.jsonl")
     p.add_argument("--shard-lines", type=int, default=0, help="строк в части (0 — не резать)")
-    p.add_argument("--max-rps", type=float, default=20.0,
-                   help="потолок запросов/с (adaptive откатывает при блокировках)")
+    p.add_argument("--max-rps", type=float, default=96.0,
+                   help="потолок запросов/с (adaptive откатывает при 429/403)")
     p.add_argument("--min-rps", type=float, default=2.0,
                    help="нижний предел при adaptive")
     p.add_argument("--adaptive", action=argparse.BooleanOptionalAction,
@@ -3992,7 +3996,7 @@ def main(argv=None) -> int:
     p.add_argument("--gql-rps", type=float, default=0.0,
                    help="лимит GraphQL-запросов/с (0 — без лимита; >0 безопаснее, но медленнее)")
     p.add_argument("--burst", type=int, default=12)
-    p.add_argument("--parallel", type=int, default=12,
+    p.add_argument("--parallel", type=int, default=48,
                    help="одновременных тайтлов (и потоков подстраниц)")
     p.add_argument("--retries", type=int, default=3)
     p.add_argument("--resume", action="store_true")

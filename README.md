@@ -70,7 +70,7 @@ python kinopoisk_dump.py --merge dump.jsonl -o dump_ext.jsonl
 ```
 
 Флаги: `--sections all|none|staff,seasons,images,facts,studios,awards,reviews,keywords,videos,gallery,persons,watch,...`,
-`--shard-lines N`, `--max-rps N` (потолок, по умолчанию 20), `--min-rps N`,
+`--shard-lines N`, `--max-rps N` (потолок, по умолчанию 96), `--min-rps N`,
 `--adaptive`/`--no-adaptive` (AIMD), `--gql-rps N` (лимит GraphQL, 0 — выкл),
 `--parallel`, `--resume`, `--verbose`,
 `--person-cache PATH`, `--person-cache-ttl N`, `--person-cache-enabled/--no-person-cache`,
@@ -81,16 +81,15 @@ python kinopoisk_dump.py --merge dump.jsonl -o dump_ext.jsonl
 Режимы: `--search`, `--list`, `--dictionaries`, `--random`, `--catalog`,
 `--external-ids` (см. ниже).
 
-**Скорость.** Тайтлы обрабатываются параллельно (`--parallel`, по умолчанию 12).
-Лимит запросов — `--max-rps` (по умолчанию 20). Adaptive AIMD (`--adaptive`,
-включён по умолчанию) стартует сразу с потолка и откатывается (×0.6) при
-429/403/антиботе, затем медленно возвращается (+0.5 за 20 успехов, не ниже
-`--min-rps`). Профили персон кэшируются (`--person-cache`,
-`--person-cache-ttl`, `--person-cache-enabled`).
+**Скорость.** Тайтлы обрабатываются параллельно (`--parallel`, по умолчанию 48).
+Лимит запросов — `--max-rps` (по умолчанию 96). Adaptive AIMD (`--adaptive`,
+включён) стартует сразу с потолка и откатывается (×0.6) при 429/403/антиботе,
+затем возвращается (+0.5 за 20 успехов, не ниже `--min-rps`). Профили персон
+кэшируются (`--person-cache`, `--person-cache-ttl`, `--person-cache-enabled`).
 
-Замер на 50 тайтлах (данные идентичны): последовательно 781 с → **51 с (~15×)
-при 20 rps / 12 воркеров**, 0 блокировок. Выше (больше нагрузка и риск):
-24 rps / 16 воркеров — 42 с (~19×), 48 rps / 32 воркеров — 34 с (~23×).
+Замер на 50 тайтлах (данные идентичны): последовательно 781 с → **~36 с (~22×)**
+при 96–128 rps / 48–64 воркерах, 429/403: 0. Фактический потолок ~25 rps — выше
+не растёт: ограничивает латентность при большой конкурентности, а не сайт.
 Опционально `--gql-rps N` сглаживает GraphQL (по умолчанию выключено).
 
 ### Поиск тайтлов
