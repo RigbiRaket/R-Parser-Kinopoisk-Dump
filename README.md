@@ -70,7 +70,7 @@ python kinopoisk_dump.py --merge dump.jsonl -o dump_ext.jsonl
 ```
 
 Флаги: `--sections all|none|staff,seasons,images,facts,studios,awards,reviews,keywords,videos,gallery,persons,watch,...`,
-`--shard-lines N`, `--max-rps N` (потолок, по умолчанию 8), `--min-rps N`,
+`--shard-lines N`, `--max-rps N` (потолок, по умолчанию 20), `--min-rps N`,
 `--adaptive`/`--no-adaptive` (AIMD), `--gql-rps N` (лимит GraphQL, 0 — выкл),
 `--parallel`, `--resume`, `--verbose`,
 `--person-cache PATH`, `--person-cache-ttl N`, `--person-cache-enabled/--no-person-cache`,
@@ -81,17 +81,17 @@ python kinopoisk_dump.py --merge dump.jsonl -o dump_ext.jsonl
 Режимы: `--search`, `--list`, `--dictionaries`, `--random`, `--catalog`,
 `--external-ids` (см. ниже).
 
-**Скорость.** Тайтлы обрабатываются параллельно (`--parallel N`). Лимит
-запросов — `--max-rps` (потолок, по умолчанию 8); по умолчанию включён
-адаптивный AIMD (`--adaptive`): старт с 4 rps, +0.5 после каждых 20 успехов,
-×0.6 при 429/403/антиботе (нижний предел `--min-rps`). Профили персон
-кэшируются (`--person-cache`, `--person-cache-ttl`, `--person-cache-enabled`).
-Замер на 50 тайтлах (одни и те же данные): последовательно 781 с → параллельно
-6 воркеров при 6 rps 217 с (3.6×) → adaptive до 8 rps 178 с (4.4×) →
-сокращение запросов 170 с → прогретый кэш персон 133 с → параллельная галерея
-**128 с (~6.1×)** → один прогрев на процесс **125.5 с (~6.2×)**, 0 блокировок.
-Опционально `--gql-rps N` сглаживает GraphQL
-(медленнее, но безопаснее; по умолчанию выключено).
+**Скорость.** Тайтлы обрабатываются параллельно (`--parallel`, по умолчанию 12).
+Лимит запросов — `--max-rps` (по умолчанию 20). Adaptive AIMD (`--adaptive`,
+включён по умолчанию) стартует сразу с потолка и откатывается (×0.6) при
+429/403/антиботе, затем медленно возвращается (+0.5 за 20 успехов, не ниже
+`--min-rps`). Профили персон кэшируются (`--person-cache`,
+`--person-cache-ttl`, `--person-cache-enabled`).
+
+Замер на 50 тайтлах (данные идентичны): последовательно 781 с → **51 с (~15×)
+при 20 rps / 12 воркеров**, 0 блокировок. Выше (больше нагрузка и риск):
+24 rps / 16 воркеров — 42 с (~19×), 48 rps / 32 воркеров — 34 с (~23×).
+Опционально `--gql-rps N` сглаживает GraphQL (по умолчанию выключено).
 
 ### Поиск тайтлов
 
