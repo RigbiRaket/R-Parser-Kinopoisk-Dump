@@ -3345,8 +3345,13 @@ def ids_from_db(db_path: str, limit: int, offset: int = 0,
         sql = f"SELECT kp_id FROM kp_films"
         if where:
             sql += f" WHERE {where}"
-        sql += f" ORDER BY {order} LIMIT ? OFFSET ?"
-        return [int(r[0]) for r in con.execute(sql, (limit, offset))]
+        if limit and limit > 0:
+            sql += f" ORDER BY {order} LIMIT ? OFFSET ?"
+            params = (limit, offset)
+        else:
+            sql += f" ORDER BY {order} LIMIT -1 OFFSET ?"
+            params = (offset,)
+        return [int(r[0]) for r in con.execute(sql, params)]
     finally:
         con.close()
 
@@ -3831,40 +3836,118 @@ def _sanitize(obj):
 
 
 class ShardWriter:
-    """Пишет JSONL; при `shard_lines > 0` режет на части <base>.partNNN.jsonl."""
+    """Пишет JSONL; при `shard_lines > 0` режет на части <base>.partNNN.jsonl.
 
-    def __init__(self, base: Path, shard_lines: int = 0):
+    При `append=True` (режим `--resume`) дописывает существующий вывод и
+    продолжает нумерацию частей, не затирая уже собранное.
+    """
+
+    def __init__(self, base: Path, shard_lines: int = 0, append: bool = False):
         self.base = base
         self.shard_lines = shard_lines
+        self.append = append
         self.count = 0
         self.part = 0
+        self.part_count = 0
         self.fh = None
         self._lock = threading.Lock()
-        self._open()
+        self._init_open()
+
+    def _target(self, part: int) -> Path:
+        if self.shard_lines and self.shard_lines > 0:
+            return self.base.with_suffix(f".part{part:03d}.jsonl")
+        return self.base if self.base.suffix == ".jsonl" \
+            else self.base.with_suffix(".jsonl")
+
+    @staticmethod
+    def _lines(path: Path) -> int:
+        n = 0
+        with path.open("r", encoding="utf-8", errors="replace") as f:
+            for _ in f:
+                n += 1
+        return n
+
+    def _init_open(self):
+        if self.append and (self.shard_lines or 0) > 0:
+            parts = sorted(self.base.parent.glob(f"{self.base.stem}.part*.jsonl"))
+            if parts:
+                last = parts[-1]
+                m = re.search(r"part(\d+)", last.name)
+                self.part = int(m.group(1)) if m else 0
+                n = self._lines(last)
+                if n >= self.shard_lines:
+                    self.part += 1
+                    self.part_count = 0
+                    self._open()
+                else:
+                    self.part_count = n
+                    self.fh = last.open("a", encoding="utf-8", newline="\n")
+                    self.path = last
+                return
+        path = self._target(self.part)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if self.append and path.exists():
+            self.part_count = self._lines(path)
+            self.fh = path.open("a", encoding="utf-8", newline="\n")
+        else:
+            self.fh = path.open("w", encoding="utf-8", newline="\n")
+        self.path = path
 
     def _open(self):
-        if self.shard_lines and self.shard_lines > 0:
-            path = self.base.with_suffix(f".part{self.part:03d}.jsonl")
-        else:
-            path = self.base if self.base.suffix == ".jsonl" else self.base.with_suffix(".jsonl")
+        path = self._target(self.part)
         path.parent.mkdir(parents=True, exist_ok=True)
         self.fh = path.open("w", encoding="utf-8", newline="\n")
         self.path = path
 
     def write(self, record: dict):
         with self._lock:
+            if self.fh is None:
+                self._open()
             self.fh.write(json.dumps(record, ensure_ascii=False) + "\n")
             self.fh.flush()
             self.count += 1
-            if self.shard_lines and self.count % self.shard_lines == 0:
+            self.part_count += 1
+            if self.shard_lines and self.part_count >= self.shard_lines:
                 self.fh.close()
+                self.fh = None
                 self.part += 1
-                self._open()
+                self.part_count = 0
 
     def close(self):
         with self._lock:
             if self.fh:
                 self.fh.close()
+                self.fh = None
+
+
+def _collect_existing_ids(base: Path, shard_lines: int) -> set[int]:
+    """kp_id из уже записанных частей/файла — чтобы не дублировать при resume."""
+    if shard_lines and shard_lines > 0:
+        paths = sorted(base.parent.glob(f"{base.stem}.part*.jsonl"))
+    else:
+        p = base if base.suffix == ".jsonl" else base.with_suffix(".jsonl")
+        paths = [p] if p.exists() else []
+    ids: set[int] = set()
+    for path in paths:
+        try:
+            with path.open("r", encoding="utf-8", errors="replace") as f:
+                for line in f:
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        obj = json.loads(line)
+                    except Exception:  # noqa: BLE001
+                        continue
+                    kp = obj.get("kp_id")
+                    if kp is not None:
+                        try:
+                            ids.add(int(kp))
+                        except (TypeError, ValueError):
+                            pass
+        except OSError:
+            continue
+    return ids
 
 
 # ---------------------------------------------------------------- run
@@ -3918,11 +4001,14 @@ def run(ids: list[int], sections: set, out: Path, *,
 
     done_path = out.with_suffix(out.suffix + ".done")
     done: set[int] = set()
-    if resume and done_path.exists():
-        done = {int(x) for x in done_path.read_text(encoding="utf-8").split() if x.strip().isdigit()}
+    if resume:
+        done = _collect_existing_ids(out, shard_lines)
+        if done_path.exists():
+            done |= {int(x) for x in done_path.read_text(encoding="utf-8").split()
+                     if x.strip().isdigit()}
         print(f"resume: уже собрано {len(done)}")
 
-    writer = ShardWriter(out, shard_lines)
+    writer = ShardWriter(out, shard_lines, append=resume)
     started = time.monotonic()
     total = len(ids)
     ok = 0
@@ -4061,7 +4147,8 @@ def main(argv=None) -> int:
     src.add_argument("--ids", help="kp_id через запятую")
     src.add_argument("--ids-file", help="файл со списком kp_id (или JSONL)")
     src.add_argument("--from-db", help="SQLite-каталог: взять kp_id из kp_films")
-    p.add_argument("--limit", type=int, default=100, help="сколько из --from-db")
+    p.add_argument("--limit", type=int, default=100,
+                   help="сколько из --from-db (0 — все)")
     p.add_argument("--offset", type=int, default=0)
     p.add_argument("--where", default="", help="доп. WHERE для --from-db")
     p.add_argument("--sections", default="all",
