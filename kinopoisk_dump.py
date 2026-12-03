@@ -55,6 +55,8 @@ STUDIOS_PAGE = BASE + "/film/{id}/studio/"
 IMAGES_PAGE = BASE + "/film/{id}/images/"
 TRAILER_PAGE = BASE + "/film/{id}/trailer/"
 RATINGS_PAGE = BASE + "/film/{id}/ratings/"
+AWARDS_PAGE = BASE + "/film/{id}/awards/"
+REVIEWS_PAGE = BASE + "/film/{id}/reviews/"
 
 # --- GraphQL: факты/киноляпы (тот же запрос, что отправляет сайт; allowlist) ---
 TRIVIAS_URL = "https://graphql.kinopoisk.ru/graphql/?operationName=FilmTrivias"
@@ -62,6 +64,14 @@ TRIVIAS_QUERY = (
     "query FilmTrivias($filmId: Long!, $triviasType: TriviaType!, "
     "$triviasLimit: Int = 10, $triviasOffset: Int = 0) { "
     "film(id: $filmId) { id trivias(type: $triviasType, limit: $triviasLimit, "
+    "offset: $triviasOffset) { items { id isSpoiler text type __typename } "
+    "total limit offset __typename } __typename } }"
+)
+TV_TRIVIAS_URL = "https://graphql.kinopoisk.ru/graphql/?operationName=TvSeriesTrivias"
+TV_TRIVIAS_QUERY = (
+    "query TvSeriesTrivias($tvSeriesId: Long!, $triviasType: TriviaType!, "
+    "$triviasLimit: Int = 10, $triviasOffset: Int = 0) { "
+    "tvSeries(id: $tvSeriesId) { id trivias(type: $triviasType, limit: $triviasLimit, "
     "offset: $triviasOffset) { items { id isSpoiler text type __typename } "
     "total limit offset __typename } __typename } }"
 )
@@ -1746,6 +1756,70 @@ def parse_studios_page(html: str) -> list[str]:
     return names
 
 
+def parse_awards_page(html: str) -> list[dict]:
+    """Награды/номинации с серверной страницы /film/{id}/awards/."""
+    soup = BeautifulSoup(html, "lxml")
+    rows: list[dict] = []
+    award = year = None
+    win = None
+    for tr in soup.find_all("tr"):
+        td = tr.find("td")
+        if not td:
+            continue
+        link = td.find("a", href=re.compile(r"^/awards/"))
+        if link:
+            txt = clean(link.get_text(" ", strip=True)) or ""
+            m = re.match(r"(.+?),\s*(\d{4})\s*год", txt)
+            if m:
+                award, year = m.group(1).strip(), int(m.group(2))
+                win = None
+                continue
+        txt = clean(td.get_text(" ", strip=True)) or ""
+        if txt.startswith("Победитель"):
+            win = True
+            continue
+        if txt.startswith("Номинации"):
+            win = False
+            continue
+        ul = td.find("ul", class_="trivia")
+        if ul and award is not None and win is not None:
+            for li in ul.find_all("li", class_="trivia"):
+                nom = clean(li.get_text(" ", strip=True)) or ""
+                if nom:
+                    rows.append({"award": award, "year": year,
+                                 "nomination": nom, "win": win})
+    return rows
+
+
+def parse_reviews_page(html: str, limit: int = 20) -> list[dict]:
+    """Рецензии с серверной страницы /film/{id}/reviews/ (автор, текст, дата)."""
+    soup = BeautifulSoup(html, "lxml")
+    rows: list[dict] = []
+    for item in soup.find_all("div", class_="reviewItem"):
+        if len(rows) >= limit:
+            break
+        author = item.find(attrs={"itemprop": "name"})
+        title = item.find("p", class_="sub_title")
+        body = item.find(attrs={"itemprop": "reviewBody"})
+        date = item.find("span", class_="date")
+        resp = item.find("div", class_="response")
+        classes = resp.get("class") if resp else []
+        kind = ("positive" if "good" in classes
+                else "negative" if "bad" in classes
+                else "neutral" if "neutral" in classes else None)
+        text = clean(body.get_text(" ", strip=True)) if body else None
+        if not text:
+            continue
+        rows.append({
+            "author": clean(author.get_text(" ", strip=True)) if author else None,
+            "title": clean(title.get_text(" ", strip=True)) if title else None,
+            "text": text,
+            "date": clean(date.get_text(" ", strip=True)) if date else None,
+            "type": kind,
+        })
+    return rows
+
+
 def parse_images_page(html: str, kind: str, limit: int = 10) -> list[dict]:
     soup = BeautifulSoup(html, "lxml")
     rows: list[dict] = []
@@ -2084,7 +2158,8 @@ from pathlib import Path
 
 
 ALL_SECTIONS = ("staff", "facts", "studios", "box_office", "videos",
-                "seasons", "similar", "relations", "stills")
+                "seasons", "similar", "relations", "stills",
+                "awards", "reviews")
 
 
 def utc_now() -> str:
@@ -2148,34 +2223,45 @@ def _trivias_text(raw) -> str:
 
 
 def fetch_trivias(kp_id: int, *, session: requests.Session | None = None,
-                  timeout: float = 30.0) -> list[dict]:
+                  timeout: float = 30.0, tv_series: bool = False) -> list[dict]:
     """Факты и киноляпы по kp_id разрешённым GraphQL-запросом сайта.
 
-    Возвращает `[{text, type, spoiler, order_no}]` (`type` — `fact`/`blooper`).
+    Для фильмов — `FilmTrivias` (`filmId`), для сериалов — `TvSeriesTrivias`
+    (`tvSeriesId`). Возвращает `[{text, type, spoiler, order_no}]`.
     При ошибке/блокировке — пустой список (сбор не роняем).
     """
     sess = session
     if sess is None:
         sess = requests.Session()
         sess.headers.update(TRIVIAS_HEADERS)
+    if tv_series:
+        url, query, id_var, root, op_name = (
+            TV_TRIVIAS_URL, TV_TRIVIAS_QUERY, "tvSeriesId", "tvSeries", "TvSeriesTrivias")
+    else:
+        url, query, id_var, root, op_name = (
+            TRIVIAS_URL, TRIVIAS_QUERY, "filmId", "film", "FilmTrivias")
     rows: list[dict] = []
     order = 0
     for trivias_type, kind in (("FACT", "fact"), ("BLOOPER", "blooper")):
         offset = 0
         while True:
             payload = {
-                "operationName": "FilmTrivias",
+                "operationName": op_name,
                 "variables": {"triviasLimit": TRIVIAS_MAX_LIMIT,
                               "triviasOffset": offset,
-                              "filmId": int(kp_id),
+                              id_var: int(kp_id),
                               "triviasType": trivias_type},
-                "query": TRIVIAS_QUERY,
+                "query": query,
             }
             try:
-                data = sess.post(TRIVIAS_URL, json=payload, timeout=timeout).json()
+                data = sess.post(url, json=payload, timeout=timeout).json()
             except Exception:  # noqa: BLE001
                 return rows
-            tr = (data.get("data") or {}).get("film", {}).get("trivias") or {}
+            if not isinstance(data, dict):
+                return rows
+            payload_data = data.get("data") if isinstance(data.get("data"), dict) else {}
+            node = (payload_data or {}).get(root) or {}
+            tr = node.get("trivias") or {}
             items = tr.get("items") or []
             for it in items:
                 text = _trivias_text(it.get("text"))
@@ -2216,9 +2302,32 @@ def build_record(client, args, skip: set, kp_id: int, *,
     record["similar"] = res.get("similar") or []
     record["facts"] = res.get("facts")
     if facts_source == "graphql" and gql_session is not None:
-        gql_facts = fetch_trivias(kp_id, session=gql_session)
+        gql_facts = fetch_trivias(kp_id, session=gql_session,
+                                  tv_series=bool(res.get("is_series")))
         if gql_facts:
             record["facts"] = gql_facts
+    if "awards" not in skip:
+        ah = client.get(AWARDS_PAGE.format(id=kp_id))
+        record["awards"] = parse_awards_page(ah) if ah else []
+    if "reviews" not in skip:
+        limit = int(getattr(args, "reviews_limit", 20) or 0)
+        reviews: list[dict] = []
+        page = 1
+        while limit > 0 and len(reviews) < limit:
+            url = REVIEWS_PAGE.format(id=kp_id) + (f"?page={page}" if page > 1 else "")
+            rh = client.get(url)
+            if not rh:
+                break
+            batch = parse_reviews_page(rh, limit - len(reviews))
+            if not batch:
+                break
+            reviews.extend(batch)
+            if len(batch) < 10:
+                break
+            page += 1
+            if page > 30:
+                break
+        record["reviews"] = reviews
     record["images"] = res.get("images") or []
     return record
 
@@ -2273,7 +2382,7 @@ class ShardWriter:
 def run(ids: list[int], sections: set, out: Path, *,
         max_rps: float, burst: int, parallel: int, retries: int,
         resume: bool, shard_lines: int, verbose: bool,
-        facts_source: str = "graphql") -> int:
+        facts_source: str = "graphql", reviews_limit: int = 20) -> int:
     skip = set(ALL_SECTIONS) - sections
     gql_session = None
     if "facts" in sections and facts_source == "graphql":
@@ -2285,6 +2394,7 @@ def run(ids: list[int], sections: set, out: Path, *,
     args = argparse.Namespace(
         verbose=verbose, parallel=max(1, parallel), stills_limit=10,
         no_raw=True, no_skip=False, with_episode_synopsis=False,
+        reviews_limit=max(0, int(reviews_limit)),
     )
     client = HtmlClient(max_rps=max_rps, burst=burst, retries=retries)
 
@@ -2340,6 +2450,7 @@ def interactive() -> int:
     print("  6. Карточка + факты/киноляпы")
     print("  7. Карточка + изображения (постер/кадры)")
     print("  8. Свой набор разделов")
+    print("  9. Карточка + награды + рецензии")
     print("  0. Выход")
     choice = ask("Выбор: ", "1")
     if choice == "0":
@@ -2352,6 +2463,7 @@ def interactive() -> int:
         "5": {"similar", "relations"},
         "6": {"facts"},
         "7": {"stills"},
+        "9": {"awards", "reviews"},
     }
     if choice == "8":
         print("Доступно:", ", ".join(ALL_SECTIONS))
@@ -2404,6 +2516,8 @@ def main(argv=None) -> int:
     p.add_argument("--resume", action="store_true")
     p.add_argument("--facts-source", choices=["graphql", "html", "none"],
                    default="graphql", help="откуда факты (по умолчанию graphql)")
+    p.add_argument("--reviews-limit", type=int, default=20,
+                   help="рецензий на тайтл (0 — не собирать)")
     p.add_argument("--verbose", "-v", action="store_true")
     args = p.parse_args(argv)
 
@@ -2427,7 +2541,7 @@ def main(argv=None) -> int:
     return run(ids, sections, Path(args.out), max_rps=args.max_rps, burst=args.burst,
                parallel=args.parallel, retries=args.retries, resume=args.resume,
                shard_lines=args.shard_lines, verbose=args.verbose,
-               facts_source=args.facts_source)
+               facts_source=args.facts_source, reviews_limit=args.reviews_limit)
 
 
 if __name__ == "__main__":

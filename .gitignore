@@ -12,7 +12,13 @@ backups/
 *.sqlite3
 *.sqlite3-*
 out*.jsonl
+test*.jsonl
+smoke*.jsonl
+one.jsonl
 *.jsonl.done
+
+# Локальный журнал изменений
+changelog.md
 
 # Секреты
 .env

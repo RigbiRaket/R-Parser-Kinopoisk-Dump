@@ -19,6 +19,8 @@
 | `images` | постер, фон, кадры |
 | `facts` | факты и киноляпы (GraphQL сайта, без API) |
 | `studios` | студии: производство, спецэффекты, дубляж, прокат (в `film.studios_json`) |
+| `awards` | награды и номинации (`award`, `year`, `nomination`, `win`) |
+| `reviews` | рецензии (`author`, `title`, `text`, `date`, `type`), `--reviews-limit` |
 
 ## Установка
 
@@ -49,7 +51,8 @@ python kinopoisk_dump.py --ids-file ids.txt --sections staff -o out.jsonl --shar
 ```
 
 Флаги: `--sections all|none|staff,seasons,...`, `--shard-lines N`, `--max-rps`,
-`--parallel`, `--resume`, `--verbose`, `--facts-source graphql|html|none`.
+`--parallel`, `--resume`, `--verbose`, `--facts-source graphql|html|none`,
+`--reviews-limit N` (0 — не собирать).
 
 ## Формат JSONL
 
