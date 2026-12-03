@@ -76,7 +76,7 @@ CREATE TABLE kp_films (
                           CHECK (media_source IN ('kinopoisk', 'tmdb',
                                                   'anilist', 'shikimori',
                                                   'manual'))
-)
+);
 
 CREATE TABLE kp_credits (
     credit_id       INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -93,7 +93,7 @@ CREATE TABLE kp_credits (
     order_no        INTEGER,
     source          TEXT,
     created_at      TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
-)
+);
 
 CREATE TABLE kp_seasons (
     season_id       INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -107,7 +107,7 @@ CREATE TABLE kp_seasons (
     source          TEXT,
     created_at      TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
     UNIQUE (kp_id, season_number)
-)
+);
 
 CREATE TABLE kp_episodes (
     episode_id        INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -123,7 +123,7 @@ CREATE TABLE kp_episodes (
     source            TEXT,
     created_at        TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
     UNIQUE (kp_id, season_number, episode_number)
-)
+);
 
 CREATE TABLE kp_images (
     image_id      INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -138,7 +138,7 @@ CREATE TABLE kp_images (
     order_no      INTEGER,
     source        TEXT,
     created_at    TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
-)
+);
 
 CREATE TABLE kp_facts (
     fact_id     INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -151,7 +151,7 @@ CREATE TABLE kp_facts (
     order_no    INTEGER,
     source      TEXT,
     created_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
-)
+);
 
 CREATE TABLE kp_similar (
     kp_id          INTEGER NOT NULL
@@ -162,7 +162,7 @@ CREATE TABLE kp_similar (
     source         TEXT,
     created_at     TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
     PRIMARY KEY (kp_id, similar_kp_id, relation)
-)
+);
 
 CREATE VIRTUAL TABLE kp_films_fts USING fts5(
     title_ru,
@@ -170,46 +170,46 @@ CREATE VIRTUAL TABLE kp_films_fts USING fts5(
     content='kp_films',
     content_rowid='kp_id',
     tokenize='unicode61 remove_diacritics 2'
-)
+);
 
 CREATE INDEX idx_kp_films_title_key
-    ON kp_films(title_key)
+    ON kp_films(title_key);
 
 CREATE INDEX idx_kp_films_title_key_original
-    ON kp_films(title_key_original)
+    ON kp_films(title_key_original);
 
 CREATE INDEX idx_kp_films_year
-    ON kp_films(year)
+    ON kp_films(year);
 
 CREATE INDEX idx_kp_films_type_status
-    ON kp_films(content_type, status)
+    ON kp_films(content_type, status);
 
 CREATE INDEX idx_kp_films_detail_status
-    ON kp_films(detail_status)
+    ON kp_films(detail_status);
 
 CREATE INDEX idx_kp_films_rating
-    ON kp_films(rating_kp)
+    ON kp_films(rating_kp);
 
 CREATE INDEX idx_kp_credits_kp_role
-    ON kp_credits(kp_id, role_type, order_no)
+    ON kp_credits(kp_id, role_type, order_no);
 
 CREATE INDEX idx_kp_credits_name
-    ON kp_credits(name)
+    ON kp_credits(name);
 
 CREATE UNIQUE INDEX uq_kp_credits_film_role_name_character
-    ON kp_credits(kp_id, role_type, name, COALESCE(character_name, ''))
+    ON kp_credits(kp_id, role_type, name, COALESCE(character_name, ''));
 
 CREATE INDEX idx_kp_seasons_kp
-    ON kp_seasons(kp_id, season_number)
+    ON kp_seasons(kp_id, season_number);
 
 CREATE INDEX idx_kp_episodes_kp
-    ON kp_episodes(kp_id, season_number, episode_number)
+    ON kp_episodes(kp_id, season_number, episode_number);
 
 CREATE INDEX idx_kp_images_kp_type
-    ON kp_images(kp_id, image_type, order_no)
+    ON kp_images(kp_id, image_type, order_no);
 
 CREATE INDEX idx_kp_facts_kp
-    ON kp_facts(kp_id, order_no)
+    ON kp_facts(kp_id, order_no);
 
 CREATE INDEX idx_kp_similar_similar
-    ON kp_similar(similar_kp_id)
+    ON kp_similar(similar_kp_id);
