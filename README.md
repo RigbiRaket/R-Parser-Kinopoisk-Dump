@@ -60,7 +60,8 @@ python kinopoisk_dump.py --ids-file ids.txt --sections staff -o out.jsonl --shar
 `--shard-lines N`, `--max-rps`, `--parallel`, `--resume`, `--verbose`,
 `--facts-source graphql|html|none`, `--reviews-limit N` (0 — не собирать),
 `--gallery-pages N` (0 — все страницы каждого типа),
-`--persons-limit N` (0 — все персоны из титров).
+`--persons-limit N` (0 — все персоны из титров),
+`--filmography-full`, `--filmography-pages N` (0 — все).
 
 ## Формат JSONL
 
@@ -215,6 +216,14 @@ example_dump/       # примеры: sample_100, tables, schema.sql, full/
 число браков, а также **фильмография** (`kp_id`, названия, год, роль, персонаж)
 и **награды персоны** (`award`, `year`, `nomination`, `win`, `kp_id`).
 Лимит: `--persons-limit N` (0 — все из титров).
+
+По умолчанию фильмография берётся со страницы (первые 50 позиций роли ACTOR).
+Флаг **`--filmography-full`** догружает **полную** фильмографию через
+`FilmographyItems` (GraphQL) с пагинацией по всем ролям (актёр, продюсер,
+сценарист, режиссёр, озвучка и т.д.). Каждая позиция дополняется оценкой КП,
+местом в Топ-250, жанрами, странами, годами сериала и гонораром.
+Ограничить: `--filmography-pages N` (0 — все; иначе не больше N страниц на роль).
+Пример: Киану Ривз — 145 позиций (122 актёр, 20 продюсер, 2 сценарист, 1 режиссёр).
 
 ## Ограничения
 

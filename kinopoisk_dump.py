@@ -83,6 +83,10 @@ TV_TRIVIAS_QUERY = (
     "total limit offset __typename } __typename } }"
 )
 TRIVIAS_MAX_LIMIT = 30  # сервер: max allowed value is 30
+FILMOGRAPHY_URL = "https://graphql.kinopoisk.ru/graphql/?operationName=FilmographyItems"
+FILMOGRAPHY_QUERY = "query FilmographyItems($personId: Long!, $roleSlugs: [String], $genre: Int = null, $year: YearsRangeInput = null, $orderBy: FilmographyItemOrderBy = YEAR_DESC, $itemsLimit: Int = 10, $itemsOffset: Int = 0, $participationsLimit: Int = 10, $withUserData: Boolean = false, $seasonSubscriptionsSupported: Boolean = false) {\n  person(id: $personId) {\n    id\n    filmographyRelations(roleSlugs: $roleSlugs, limit: $itemsLimit, offset: $itemsOffset, genre: $genre, year: $year, orderBy: $orderBy) {\n      items {\n        movie {\n          id\n          contentId\n          title {\n            russian\n            original\n            __typename\n          }\n          genres {\n            id\n            name\n            __typename\n          }\n          ...MoviePosterGallery\n          rating {\n            kinopoisk {\n              ...KpRatingValue\n              __typename\n            }\n            __typename\n          }\n          countries {\n            id\n            name\n            __typename\n          }\n          viewOption(context: {seasonSubscriptionsSupported: $seasonSubscriptionsSupported}) {\n            buttonText\n            originalButtonText\n            promotionIcons {\n              avatarsUrl\n              fallbackUrl\n              __typename\n            }\n            isAvailableOnline: isWatchable(filter: {anyDevice: false, anyRegion: false})\n            purchasabilityStatus\n            type\n            rightholderLogoUrlForPoster\n            __typename\n          }\n          ...MovieIsTicketsAvailable\n          ... on Film {\n            productionYear\n            isShortFilm\n            ratingLists {\n              top250 {\n                ...MovieRatingListsItem\n                __typename\n              }\n              __typename\n            }\n            __typename\n          }\n          ... on TvSeries {\n            releaseYears {\n              start\n              end\n              __typename\n            }\n            ratingLists {\n              top250 {\n                ...MovieRatingListsItem\n                __typename\n              }\n              __typename\n            }\n            __typename\n          }\n          ... on MiniSeries {\n            releaseYears {\n              start\n              end\n              __typename\n            }\n            __typename\n          }\n          ... on TvShow {\n            releaseYears {\n              start\n              end\n              __typename\n            }\n            __typename\n          }\n          ... on Video {\n            productionYear\n            isShortFilm\n            __typename\n          }\n          ...FilmographyItemUserData @include(if: $withUserData)\n          __typename\n        }\n        participations(limit: $participationsLimit) {\n          items {\n            notice\n            role {\n              title {\n                russian\n                english\n                __typename\n              }\n              slug\n              __typename\n            }\n            ... on CastMovieParticipation {\n              name\n              __typename\n            }\n            ... on StaffMovieParticipation {\n              relatedCast {\n                name\n                person {\n                  id\n                  name\n                  originalName\n                  url\n                  __typename\n                }\n                __typename\n              }\n              __typename\n            }\n            __typename\n          }\n          __typename\n        }\n        salaries {\n          items {\n            amount\n            currency {\n              symbol\n              __typename\n            }\n            note\n            __typename\n          }\n          __typename\n        }\n        __typename\n      }\n      limit\n      offset\n      total\n      __typename\n    }\n    __typename\n  }\n}\n\nfragment KpTicketOptionPurchasable on Movie {\n  ticketOption {\n    purchasable\n    __typename\n  }\n  __typename\n}\n\nfragment Folder on Folder {\n  id\n  name\n  public\n  __typename\n}\n\nfragment MovieUserFolders on Movie {\n  userData {\n    userFolders(offset: 0, limit: 20) {\n      items {\n        ...Folder\n        __typename\n      }\n      __typename\n    }\n    isFavorite\n    __typename\n  }\n  __typename\n}\n\nfragment MoviePosterGallery on Movie {\n  gallery {\n    posters {\n      vertical {\n        avatarsUrl\n        __typename\n      }\n      __typename\n    }\n    logos {\n      rightholderForPoster {\n        avatarsUrl\n        __typename\n      }\n      __typename\n    }\n    __typename\n  }\n  __typename\n}\n\nfragment KpRatingValue on RatingValue {\n  value\n  isActive\n  count\n  __typename\n}\n\nfragment MovieIsTicketsAvailable on Movie {\n  ...KpTicketOptionPurchasable\n  __typename\n}\n\nfragment MovieRatingListsItem on MovieInList {\n  movieListSlug\n  position\n  __typename\n}\n\nfragment FilmographyItemUserData on Movie {\n  userData {\n    watchStatuses {\n      notInterested {\n        value\n        __typename\n      }\n      watched {\n        value\n        __typename\n      }\n      __typename\n    }\n    voting {\n      value\n      votedAt\n      __typename\n    }\n    isPlannedToWatch\n    __typename\n  }\n  ...MovieUserFolders\n  __typename\n}"
+FILMOGRAPHY_PAGE = 50
+FILMOGRAPHY_MAX_PAGES = 50
 TRIVIAS_HEADERS = {
     "User-Agent": ("Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:161.0) "
                    "Gecko/20100101 Firefox/161.0"),
@@ -2151,20 +2155,25 @@ def parse_person_page(html: str, person_id: int) -> dict | None:
 
     professions: list[str] = []
     role_counts: dict[str, int] = {}
+    career_roles: list[str] = []
     for k, v in person.items():
         if not isinstance(k, str) or not k.startswith("roles(") \
                 or not isinstance(v, dict):
             continue
+        is_career = '"isCareer":true' in k
         for it in (v.get("items") or []):
             role = it.get("role") or {}
             slug = role.get("slug")
             title = clean(((role.get("title") or {}).get("russian")))
             if title and title not in professions:
                 professions.append(title)
+            if is_career and slug and slug not in career_roles:
+                career_roles.append(slug)
             total = as_int((it.get("movies") or {}).get("total"))
             if slug and total is not None:
                 role_counts[slug] = total
     out["professions"] = professions or None
+    out["career_roles"] = career_roles or None
     out["role_counts"] = role_counts or None
 
     years = person.get("filmographyYears")
@@ -2186,7 +2195,7 @@ def parse_person_page(html: str, person_id: int) -> dict | None:
             title = movie.get("title") or {}
             role = char = None
             for pk, pv in it.items():
-                if isinstance(pk, str) and pk.startswith("participations(") \
+                if isinstance(pk, str) and pk.startswith("participations") \
                         and isinstance(pv, dict):
                     for p in (pv.get("items") or []):
                         role = (p.get("role") or {}).get("slug")
@@ -2713,6 +2722,117 @@ def fetch_trivias(kp_id: int, *, session: requests.Session | None = None,
     return rows
 
 
+def fill_filmography(person_id: int, role_slugs: list[str], *,
+                     session: requests.Session | None = None,
+                     pages: int = 0, per_page: int = FILMOGRAPHY_PAGE,
+                     timeout: float = 30.0) -> list[dict]:
+    """Полная фильмография персоны (`FilmographyItems`, пагинация по ролям)."""
+    sess = session
+    if sess is None:
+        sess = requests.Session()
+        sess.headers.update(TRIVIAS_HEADERS)
+    out: list[dict] = []
+    seen: set[tuple] = set()
+    for slug in (role_slugs or ["ACTOR"]):
+        offset = 0
+        page_no = 0
+        while True:
+            variables = {
+                "genre": None, "year": None, "orderBy": "YEAR_DESC",
+                "itemsLimit": per_page, "itemsOffset": offset,
+                "participationsLimit": 30, "withUserData": False,
+                "seasonSubscriptionsSupported": True,
+                "personId": int(person_id), "roleSlugs": [slug],
+            }
+            try:
+                data = sess.post(FILMOGRAPHY_URL, json={
+                    "operationName": "FilmographyItems",
+                    "variables": variables,
+                    "query": FILMOGRAPHY_QUERY,
+                }, timeout=timeout).json()
+            except Exception:  # noqa: BLE001
+                break
+            node = (data.get("data") or {}).get("person") \
+                if isinstance(data.get("data"), dict) else None
+            fr = (node or {}).get("filmographyRelations") or {}
+            items = fr.get("items") or []
+            total = as_int(fr.get("total"))
+            if not items:
+                break
+            for it in items:
+                if not isinstance(it, dict):
+                    continue
+                movie = it.get("movie") or {}
+                mid = as_int(movie.get("id"))
+                if mid is None:
+                    continue
+                title = movie.get("title") or {}
+                role = char = None
+                for pk, pv in it.items():
+                    if isinstance(pk, str) and pk.startswith("participations") \
+                            and isinstance(pv, dict):
+                        for p in (pv.get("items") or []):
+                            role = (p.get("role") or {}).get("slug")
+                            char = clean(p.get("name"))
+                            break
+                        break
+                key = (mid, role, char or "")
+                if key in seen:
+                    continue
+                seen.add(key)
+                rating = ((movie.get("rating") or {}).get("kinopoisk") or {})
+                rel_years = movie.get("releaseYears") or []
+                year = as_int(movie.get("productionYear"))
+                if year is None and rel_years:
+                    year = as_int(rel_years[0].get("start"))
+                top250 = ((movie.get("ratingLists") or {}).get("top250") or {})
+                genres = [clean(g.get("name")) for g in (movie.get("genres") or [])
+                          if isinstance(g, dict) and g.get("name")]
+                countries = [clean(c.get("name"))
+                             for c in (movie.get("countries") or [])
+                             if isinstance(c, dict) and c.get("name")]
+                salaries = []
+                for s in ((it.get("salaries") or {}).get("items") or []):
+                    if isinstance(s, dict):
+                        salaries.append({
+                            "amount": as_int(s.get("amount")),
+                            "currency": ((s.get("currency") or {}).get("symbol")),
+                            "note": clean(s.get("note")),
+                        })
+                out.append({
+                    "kp_id": mid,
+                    "content_id": movie.get("contentId"),
+                    "title_ru": clean((title or {}).get("russian")),
+                    "title_original": clean((title or {}).get("original")),
+                    "year": year,
+                    "role": role,
+                    "character_name": char,
+                    "rating_kp": as_float(rating.get("value")),
+                    "top250_rank": as_int(top250.get("position")),
+                    "is_short_film": bool(movie.get("isShortFilm")),
+                    "genres": [g for g in genres if g] or None,
+                    "countries": [c for c in countries if c] or None,
+                    "release_years": ([{"start": as_int(rel_years[0].get("start")),
+                                        "end": as_int(rel_years[0].get("end"))}]
+                                      if rel_years else None),
+                    "salaries": salaries or None,
+                    "order_no": len(out) + 1,
+                })
+            offset += len(items)
+            page_no += 1
+            if pages and page_no >= pages:
+                break
+            if total is not None and offset >= total:
+                break
+            if len(items) < per_page:
+                break
+            if page_no > FILMOGRAPHY_MAX_PAGES:
+                break
+    for i, row in enumerate(out, 1):
+        row["order_no"] = i
+    return out
+
+
 # ---------------------------------------------------------------- record
 def build_record(client, args, skip: set, kp_id: int, *,
                  gql_session=None, facts_source: str = "graphql") -> dict:
@@ -2813,12 +2933,24 @@ def build_record(client, args, skip: set, kp_id: int, *,
         if limit > 0:
             pids = pids[:limit]
         persons: list[dict] = []
+        filmo_full = bool(getattr(args, "filmography_full", False))
+        filmo_pages = int(getattr(args, "filmography_pages", 0) or 0)
+        f_sess = gql_session
+        if filmo_full and f_sess is None:
+            f_sess = requests.Session()
+            f_sess.headers.update(TRIVIAS_HEADERS)
         for pid in pids:
             ph = client.get(NAME_PAGE.format(id=pid))
             if not ph:
                 continue
             prof = parse_person_page(ph, pid)
             if prof:
+                if filmo_full:
+                    roles = prof.get("career_roles") or ["ACTOR"]
+                    full = fill_filmography(pid, roles, session=f_sess,
+                                            pages=filmo_pages)
+                    if full:
+                        prof["filmography"] = full
                 persons.append(prof)
         record["persons"] = persons
     record["images"] = res.get("images") or []
@@ -2878,7 +3010,8 @@ def run(ids: list[int], sections: set, out: Path, *,
         max_rps: float, burst: int, parallel: int, retries: int,
         resume: bool, shard_lines: int, verbose: bool,
         facts_source: str = "graphql", reviews_limit: int = 20,
-        gallery_pages: int = 1, persons_limit: int = 0) -> int:
+        gallery_pages: int = 1, persons_limit: int = 0,
+        filmography_full: bool = False, filmography_pages: int = 0) -> int:
     skip = set(ALL_SECTIONS) - sections
     gql_session = None
     if "facts" in sections and facts_source == "graphql":
@@ -2893,6 +3026,8 @@ def run(ids: list[int], sections: set, out: Path, *,
         reviews_limit=max(0, int(reviews_limit)),
         gallery_pages=max(0, int(gallery_pages)),
         persons_limit=max(0, int(persons_limit)),
+        filmography_full=bool(filmography_full),
+        filmography_pages=max(0, int(filmography_pages)),
     )
     client = HtmlClient(max_rps=max_rps, burst=burst, retries=retries)
 
@@ -3024,6 +3159,10 @@ def main(argv=None) -> int:
                    help="страниц на тип изображений (0 — все)")
     p.add_argument("--persons-limit", type=int, default=0,
                    help="профилей персон на тайтл (0 — все из титров)")
+    p.add_argument("--filmography-full", action="store_true",
+                   help="полная фильмография персон (GraphQL, пагинация)")
+    p.add_argument("--filmography-pages", type=int, default=0,
+                   help="страниц на роль (0 — все)")
     p.add_argument("--verbose", "-v", action="store_true")
     args = p.parse_args(argv)
 
@@ -3048,7 +3187,9 @@ def main(argv=None) -> int:
                parallel=args.parallel, retries=args.retries, resume=args.resume,
                shard_lines=args.shard_lines, verbose=args.verbose,
                facts_source=args.facts_source, reviews_limit=args.reviews_limit,
-               gallery_pages=args.gallery_pages, persons_limit=args.persons_limit)
+               gallery_pages=args.gallery_pages, persons_limit=args.persons_limit,
+               filmography_full=args.filmography_full,
+               filmography_pages=args.filmography_pages)
 
 
 if __name__ == "__main__":
