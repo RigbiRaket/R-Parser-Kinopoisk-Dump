@@ -904,10 +904,44 @@ def _paging_total_by_substr(film: dict, key_substr: str) -> int:
     return 0
 
 
+def _paging_total_max(film: dict, prefix: str) -> int:
+    """Максимальный total по всем ключам с данным префиксом (напр. awards)."""
+    low = prefix.lower()
+    best = 0
+    for k, v in film.items():
+        if not isinstance(k, str) or not isinstance(v, dict):
+            continue
+        kl = k.lower()
+        if kl == low or kl.startswith(low + "("):
+            t = v.get("total")
+            if isinstance(t, int):
+                best = max(best, t)
+            else:
+                best = max(best, len(v.get("items") or []))
+    return best
+
+
 def _extract_skip_flags(film: dict) -> dict:
     """Метрики Apollo для skip-логики: чего нет — то не запрашиваем."""
     main_trailer = film.get("mainTrailer")
     has_main_trailer = isinstance(main_trailer, dict) and bool(main_trailer)
+
+    reviews_total = 0
+    rating = film.get("rating")
+    if isinstance(rating, dict):
+        rc = rating.get("reviewCount")
+        if isinstance(rc, dict) and isinstance(rc.get("count"), int):
+            reviews_total = rc["count"]
+
+    has_box = False
+    bo = film.get("boxOffice")
+    if isinstance(bo, dict):
+        for key in ("budget", "usaBox", "worldBox", "marketing", "rusBox"):
+            v = bo.get(key)
+            if isinstance(v, dict) and v.get("amount") is not None:
+                has_box = True
+                break
+
     return {
         "facts_total": _paging_total_by_substr(film, '"type":"FACT"'),
         "bloopers_total": _paging_total_by_substr(film, '"type":"BLOOPER"'),
@@ -915,6 +949,13 @@ def _extract_skip_flags(film: dict) -> dict:
         "seasons_total": _paging_total(film, "seasons"),
         "episodes_total": _paging_total(film, "episodes"),
         "has_main_trailer": has_main_trailer,
+        "awards_total": _paging_total_max(film, "awards"),
+        "watchability_total": _paging_total(film, "watchability"),
+        "keywords_total": _paging_total(film, "keywords"),
+        "trailers_total": _paging_total(film, "trailers"),
+        "images_total": _paging_total_max(film, "images"),
+        "reviews_total": reviews_total,
+        "has_box": has_box,
     }
 
 
@@ -1392,7 +1433,11 @@ def parse_apollo_full(html: str, kp_id: int) -> dict:
               "strategy": "fail",
               "flags": {"facts_total": 0, "bloopers_total": 0,
                         "related_movies_total": 0, "seasons_total": 0,
-                        "episodes_total": 0, "has_main_trailer": False}}
+                        "episodes_total": 0, "has_main_trailer": False,
+                        "awards_total": 0, "watchability_total": 0,
+                        "keywords_total": 0, "trailers_total": 0,
+                        "images_total": 0, "reviews_total": 0,
+                        "has_box": False}}
     body = _get_script_bodies(html)
     if not body:
         return result
@@ -2970,7 +3015,8 @@ def fetch_film(client: HtmlClient, args, skip: set[str], kp_id: int) -> dict:
     need_bloopers_page = ("facts" not in skip) and (
         no_skip or flags["bloopers_total"] > 0)
     need_studio = "studios" not in skip and not values.get("studios_json")
-    need_box = "box_office" not in skip and not values.get("box_office_json")
+    need_box = ("box_office" not in skip and not values.get("box_office_json")
+                and (no_skip or strat != "full_dict" or flags["has_box"]))
     need_trailer = ("videos" not in skip
                     and not values.get("trailer_url")
                     and (no_skip or flags["has_main_trailer"]))
@@ -3608,6 +3654,10 @@ def build_record(client, args, skip: set, kp_id: int, *,
     if res.get("not_found"):
         return record
     values = dict(res.get("values") or {})
+    no_skip = getattr(args, "no_skip", False)
+    aflags = res.get("apollo_flags") or {}
+    # счётчики awards/reviews/keywords/trailers надёжны и в mini-Apollo
+    gate = not no_skip
     record["content_type"] = values.get("content_type")
     record["source_url"] = values.get("source_url")
     record["film"] = values
@@ -3622,10 +3672,12 @@ def build_record(client, args, skip: set, kp_id: int, *,
                                   limiter=getattr(args, "gql_limiter", None))
         if gql_facts:
             record["facts"] = gql_facts
-    if "awards" not in skip:
+    if "awards" not in skip and (not gate or aflags.get("awards_total", 0) > 0):
         ah = client.get(AWARDS_PAGE.format(id=kp_id))
         record["awards"] = parse_awards_page(ah) if ah else []
-    if "reviews" not in skip:
+    elif "awards" not in skip:
+        record["awards"] = []
+    if "reviews" not in skip and (not gate or aflags.get("reviews_total", 0) > 0):
         limit = int(getattr(args, "reviews_limit", 20) or 0)
         reviews: list[dict] = []
         page = 1
@@ -3644,15 +3696,21 @@ def build_record(client, args, skip: set, kp_id: int, *,
             if page > 30:
                 break
         record["reviews"] = reviews
-    if "keywords" not in skip:
+    elif "reviews" not in skip:
+        record["reviews"] = []
+    if "keywords" not in skip and (not gate or aflags.get("keywords_total", 0) > 0):
         kh = client.get(KEYWORDS_PAGE.format(id=kp_id))
         record["keywords"] = parse_keywords_page(kh) if kh else []
-    if "videos" not in skip:
+    elif "keywords" not in skip:
+        record["keywords"] = []
+    if "videos" not in skip and (not gate or aflags.get("trailers_total", 0) > 0):
         vh = client.get(VIDEO_PAGE.format(id=kp_id))
         vids = parse_video_page(vh, kp_id) if vh else []
         for v in vids:
             v["type"] = classify_video_type(v.get("title"))
         record["videos"] = vids
+    elif "videos" not in skip:
+        record["videos"] = []
     if "gallery" not in skip:
         pages = int(getattr(args, "gallery_pages", 1) or 0)
 
