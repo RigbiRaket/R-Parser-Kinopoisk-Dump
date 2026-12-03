@@ -54,6 +54,9 @@ python kinopoisk_dump.py
 python kinopoisk_dump.py --ids 435,1448 -o out.jsonl -v
 python kinopoisk_dump.py --from-db kp_catalog.sqlite3 --limit 100 -o sample.jsonl
 python kinopoisk_dump.py --ids-file ids.txt --sections staff -o out.jsonl --shard-lines 10000
+python kinopoisk_dump.py --search "матрица" -o search.jsonl
+python kinopoisk_dump.py --search "друзья" --search-ids -o ids.txt
+python kinopoisk_dump.py --search "матрица" --search-limit 5 --search-parse -o out.jsonl
 ```
 
 Флаги: `--sections all|none|staff,seasons,images,facts,studios,awards,reviews,keywords,videos,gallery,...`,
@@ -62,6 +65,21 @@ python kinopoisk_dump.py --ids-file ids.txt --sections staff -o out.jsonl --shar
 `--gallery-pages N` (0 — все страницы каждого типа),
 `--persons-limit N` (0 — все персоны из титров),
 `--filmography-full`, `--filmography-pages N` (0 — все).
+
+### Поиск тайтлов
+
+Режим `--search "строка"` ищет тайтлы на самом сайте Кинопоиска (страница
+`/s/type/film/list/...`) — без сторонних API. Выдаёт краткие карточки в JSONL:
+`kp_id`, `content_type`, `title_ru`, `title_original`, `year`, `year_end`,
+`rating_kp`, `rating_kp_count`, `duration_minutes`, `countries`, `genres`,
+`directors`, `actors`, `poster_url`, `url`.
+
+- `--search-sort relevant|name|rating|year` — сортировка;
+- `--search-limit N` — сколько результатов брать (0 — все страницы);
+- `--search-ids` — вывести только `kp_id` (по одному в строке);
+- `--search-parse` — сразу собрать полные карточки найденных тайтлов.
+
+В интерактивном меню поиск доступен как пункт **«4. Поиск по названию»**.
 
 ## Формат JSONL
 
