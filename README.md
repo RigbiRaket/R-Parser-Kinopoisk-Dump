@@ -72,7 +72,8 @@ python kinopoisk_dump.py --merge dump.jsonl -o dump_ext.jsonl
 Флаги: `--sections all|none|staff,seasons,images,facts,studios,awards,reviews,keywords,videos,gallery,persons,watch,...`,
 `--shard-lines N`, `--max-rps N` (потолок, по умолчанию 96), `--min-rps N`,
 `--adaptive`/`--no-adaptive` (AIMD), `--gql-rps N` (лимит GraphQL, 0 — выкл),
-`--parallel`, `--resume`, `--verbose`,
+`--transport curl|requests` (curl — HTTP/2 + имперсонация, по умолчанию),
+`--impersonate chrome`, `--parallel`, `--resume`, `--verbose`,
 `--person-cache PATH`, `--person-cache-ttl N`, `--person-cache-enabled/--no-person-cache`,
 `--facts-source graphql|html|none`, `--reviews-limit N` (0 — не собирать),
 `--gallery-pages N` (0 — все страницы каждого типа),
@@ -87,9 +88,11 @@ python kinopoisk_dump.py --merge dump.jsonl -o dump_ext.jsonl
 затем возвращается (+0.5 за 20 успехов, не ниже `--min-rps`). Профили персон
 кэшируются (`--person-cache`, `--person-cache-ttl`, `--person-cache-enabled`).
 
-Замер на 50 тайтлах (данные идентичны): последовательно 781 с → **~36 с (~22×)**
-при 96–128 rps / 48–64 воркерах, 429/403: 0. Фактический потолок ~25 rps — выше
-не растёт: ограничивает латентность при большой конкурентности, а не сайт.
+Замер на 50 тайтлах (данные идентичны): последовательно 781 с → **~37 с (~21×)**
+при дефолтах (96 rps / 48 воркеров), 429/403: 0. Транспорт по умолчанию —
+`curl` (`curl_cffi`: HTTP/2 + имперсонация браузера), ~+5% к скорости; если
+пакета нет — автоматический откат на `requests`. Фактический потолок ~25 rps:
+выше не растёт — ограничивает латентность при большой конкурентности, а не сайт.
 Опционально `--gql-rps N` сглаживает GraphQL (по умолчанию выключено).
 
 ### Поиск тайтлов

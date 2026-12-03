@@ -501,7 +501,10 @@ class HtmlClient:
                  retries: int = 3, max_requests: int = 0,
                  timeout: float = 20.0, warmup: bool = True,
                  debug_html: bool = False, adaptive: bool = False,
-                 min_rps: float = 2.0):
+                 min_rps: float = 2.0, transport: str = "requests",
+                 impersonate: str = "chrome"):
+        self.transport = transport
+        self.impersonate = impersonate
         self.max_rps = max(0.1, max_rps)
         self.min_rps = max(0.1, min(min_rps, self.max_rps))
         self.adaptive = bool(adaptive)
@@ -530,9 +533,21 @@ class HtmlClient:
         self._next_slot = time.monotonic() - (self.burst - 1) / self.current_rps
         self._cooldown_until = 0.0
 
-    def _make_session(self) -> requests.Session:
+    def _make_session(self):
+        if self.transport == "curl":
+            try:
+                from curl_cffi import requests as creq
+                sess = creq.Session(impersonate=self.impersonate)
+                sess.headers.update({
+                    "Accept-Language": "ru-RU,ru;q=0.9,en;q=0.8",
+                })
+                return sess
+            except Exception:
+                pass  # нет curl_cffi — откат к requests
         sess = requests.Session()
-        adapter = HTTPAdapter(pool_connections=2, pool_maxsize=8, max_retries=0)
+        adapter = HTTPAdapter(
+            pool_connections=max(10, self.burst),
+            pool_maxsize=max(16, self.burst), max_retries=0)
         sess.mount("https://", adapter)
         sess.mount("http://", adapter)
         sess.headers.update({
@@ -556,12 +571,18 @@ class HtmlClient:
         with self._warm_lock:
             if self._warmed:
                 if self._warmed_cookies is not None:
-                    sess.cookies.update(self._warmed_cookies)
+                    try:
+                        sess.cookies.update(self._warmed_cookies)
+                    except Exception:
+                        pass
                 return
             try:
                 sess.get(BASE + "/", timeout=self.timeout, allow_redirects=True)
                 self.warmup_requests += 1
-                self._warmed_cookies = copy.deepcopy(sess.cookies)
+                try:
+                    self._warmed_cookies = copy.deepcopy(sess.cookies)
+                except Exception:
+                    self._warmed_cookies = None
                 self._warmed = True
                 time.sleep(0.2)
             except Exception:
@@ -3857,7 +3878,8 @@ def run(ids: list[int], sections: set, out: Path, *,
         person_cache_path: str = "person_cache.jsonl",
         person_cache_ttl: float = 30.0,
         person_cache_enabled: bool = True,
-        gql_rps: float = 0.0) -> int:
+        gql_rps: float = 0.0, transport: str = "curl",
+        impersonate: str = "chrome") -> int:
     skip = set(ALL_SECTIONS) - sections
     need_gql = False
     if "facts" in sections and facts_source == "graphql":
@@ -3891,7 +3913,8 @@ def run(ids: list[int], sections: set, out: Path, *,
         gql_limiter=gql_limiter,
     )
     client = HtmlClient(max_rps=max_rps, burst=burst, retries=retries,
-                        adaptive=adaptive, min_rps=min_rps)
+                        adaptive=adaptive, min_rps=min_rps,
+                        transport=transport, impersonate=impersonate)
 
     done_path = out.with_suffix(out.suffix + ".done")
     done: set[int] = set()
@@ -4053,6 +4076,11 @@ def main(argv=None) -> int:
                    default=True, help="адаптивный rps (AIMD)")
     p.add_argument("--gql-rps", type=float, default=0.0,
                    help="лимит GraphQL-запросов/с (0 — без лимита; >0 безопаснее, но медленнее)")
+    p.add_argument("--transport", choices=["requests", "curl"],
+                   default="curl",
+                   help="HTTP-транспорт: curl (HTTP/2 + имперсонация) или requests")
+    p.add_argument("--impersonate", default="chrome",
+                   help="профиль имперсонации для curl (chrome, firefox, …)")
     p.add_argument("--burst", type=int, default=12)
     p.add_argument("--parallel", type=int, default=48,
                    help="одновременных тайтлов (и потоков подстраниц)")
@@ -4149,6 +4177,7 @@ def main(argv=None) -> int:
         person_cache_ttl=args.person_cache_ttl,
         person_cache_enabled=args.person_cache_enabled,
         gql_rps=args.gql_rps,
+        transport=args.transport, impersonate=args.impersonate,
     )
 
     if args.dictionaries:
