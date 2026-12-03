@@ -21,6 +21,7 @@
 | `studios` | студии: производство, спецэффекты, дубляж, прокат (в `film.studios_json`) |
 | `awards` | награды и номинации (`award`, `year`, `nomination`, `win`) |
 | `reviews` | рецензии (`author`, `title`, `text`, `date`, `type`), `--reviews-limit` |
+| `keywords` | ключевые слова (`keyword`, `keyword_id`) — до нескольких сотен на тайтл |
 | `audience` | аудитория по странам (`country`, `count`) из Apollo-карточки |
 
 ## Установка
@@ -51,7 +52,7 @@ python kinopoisk_dump.py --from-db kp_catalog.sqlite3 --limit 100 -o sample.json
 python kinopoisk_dump.py --ids-file ids.txt --sections staff -o out.jsonl --shard-lines 10000
 ```
 
-Флаги: `--sections all|none|staff,seasons,images,facts,studios,awards,reviews,...`,
+Флаги: `--sections all|none|staff,seasons,images,facts,studios,awards,reviews,keywords,...`,
 `--shard-lines N`, `--max-rps`, `--parallel`, `--resume`, `--verbose`,
 `--facts-source graphql|html|none`, `--reviews-limit N` (0 — не собирать).
 
@@ -82,6 +83,7 @@ python kinopoisk_dump.py --ids-file ids.txt --sections staff -o out.jsonl --shar
   "images": [{"image_type": "poster", "url": "https://..."}],
   "awards": [{"award": "Сатурн", "year": 2000, "nomination": "Лучший фильм", "win": true}],
   "reviews": [{"author": "...", "title": "...", "text": "...", "date": "...", "type": "positive"}],
+  "keywords": [{"keyword": "виртуальная реальность", "keyword_id": 1234, "order_no": 1}],
   "audience": [{"country": "США", "count": 13600000, "order_no": 1}]
 }
 ```
@@ -167,6 +169,12 @@ example_dump/       # примеры: sample_100, tables, schema.sql, full/
 
 Раздел `audience` — просмотры/покупки по странам из Apollo-карточки:
 `{country, count, order_no}`. Доступен без дополнительных запросов.
+
+## Ключевые слова
+
+Раздел `keywords` — серверная страница `/film/{id}/keywords/`:
+`{keyword, keyword_id, order_no}`. У «Матрицы» — 391 слово, у «Терминатора 2» — 345.
+Доступно как секция `keywords` (`--sections all` включает её).
 
 ## Ограничения
 

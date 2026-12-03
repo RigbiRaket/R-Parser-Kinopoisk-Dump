@@ -57,6 +57,7 @@ TRAILER_PAGE = BASE + "/film/{id}/trailer/"
 RATINGS_PAGE = BASE + "/film/{id}/ratings/"
 AWARDS_PAGE = BASE + "/film/{id}/awards/"
 REVIEWS_PAGE = BASE + "/film/{id}/reviews/"
+KEYWORDS_PAGE = BASE + "/film/{id}/keywords/"
 
 # --- GraphQL: факты/киноляпы (тот же запрос, что отправляет сайт; allowlist) ---
 TRIVIAS_URL = "https://graphql.kinopoisk.ru/graphql/?operationName=FilmTrivias"
@@ -238,7 +239,8 @@ GENERIC_BACKDROP = (
 
 SKIPPABLE = (
     "staff", "seasons", "facts", "box_office", "similar",
-    "relations", "videos", "stills", "studios",
+    "relations", "videos", "stills", "studios", "awards", "reviews",
+    "keywords",
 )
 
 APOLLO_RELATION_MAP = {
@@ -1927,6 +1929,29 @@ def parse_reviews_page(html: str, limit: int = 20) -> list[dict]:
     return rows
 
 
+def parse_keywords_page(html: str) -> list[dict]:
+    """Ключевые слова с серверной страницы /film/{id}/keywords/."""
+    soup = BeautifulSoup(html, "lxml")
+    rows: list[dict] = []
+    seen: set[str] = set()
+    for ul in soup.find_all("ul", class_="keywordsList"):
+        for li in ul.find_all("li"):
+            a = li.find("a")
+            if not a:
+                continue
+            name = clean(a.get("data-real-keyword")
+                         or a.get_text(" ", strip=True)) or ""
+            if not name or name in seen:
+                continue
+            seen.add(name)
+            m = re.search(r"/lists/m_act\[keyword\]/(\d+)/",
+                          a.get("href") or "")
+            rows.append({"keyword": name,
+                         "keyword_id": int(m.group(1)) if m else None,
+                         "order_no": len(rows) + 1})
+    return rows
+
+
 def parse_images_page(html: str, kind: str, limit: int = 10) -> list[dict]:
     soup = BeautifulSoup(html, "lxml")
     rows: list[dict] = []
@@ -2269,7 +2294,7 @@ from pathlib import Path
 
 ALL_SECTIONS = ("staff", "facts", "studios", "box_office", "videos",
                 "seasons", "similar", "relations", "stills",
-                "awards", "reviews")
+                "awards", "reviews", "keywords")
 
 
 def utc_now() -> str:
@@ -2438,6 +2463,9 @@ def build_record(client, args, skip: set, kp_id: int, *,
             if page > 30:
                 break
         record["reviews"] = reviews
+    if "keywords" not in skip:
+        kh = client.get(KEYWORDS_PAGE.format(id=kp_id))
+        record["keywords"] = parse_keywords_page(kh) if kh else []
     record["images"] = res.get("images") or []
     record["audience"] = res.get("audience") or []
     return record
