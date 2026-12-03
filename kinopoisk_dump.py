@@ -520,6 +520,11 @@ class HtmlClient:
         self.blocked_hits = 0
         self._lock = threading.Lock()
         self._local = threading.local()
+        # Прогрев: один раз на процесс, cookies раздаём новым сессиям
+        self._warm_lock = threading.Lock()
+        self._warmed = False
+        self._warmed_cookies = None
+        self.warmup_requests = 0
         # Rate limiter: очередь слотов (с начальным burst)
         self._next_slot = time.monotonic() - (self.burst - 1) / self.current_rps
         self._cooldown_until = 0.0
@@ -544,13 +549,22 @@ class HtmlClient:
         return sess
 
     def _warmup_session(self, sess: requests.Session):
+        """Один сетевой прогрев на процесс; остальным сессиям — cookies."""
         if not self.warmup:
             return
-        try:
-            sess.get(BASE + "/", timeout=self.timeout, allow_redirects=True)
-            time.sleep(0.2)
-        except Exception:
-            pass
+        with self._warm_lock:
+            if self._warmed:
+                if self._warmed_cookies is not None:
+                    sess.cookies.update(self._warmed_cookies)
+                return
+            try:
+                sess.get(BASE + "/", timeout=self.timeout, allow_redirects=True)
+                self.warmup_requests += 1
+                self._warmed_cookies = copy.deepcopy(sess.cookies)
+                self._warmed = True
+                time.sleep(0.2)
+            except Exception:
+                pass
 
     def _session(self) -> requests.Session:
         sess = getattr(self._local, "session", None)
