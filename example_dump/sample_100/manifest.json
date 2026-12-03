@@ -14,10 +14,10 @@
  "with_similar": 62,
  "with_seasons": 0,
  "with_episodes": 0,
- "with_facts": 0,
+ "with_facts": 100,
  "with_box_office": 99,
- "with_studios": 0,
- "bytes": 653524,
- "sha256": "ddfaa06a6dc2b0245f7a63a05814ea7979e4c7e6cb8b5200c13c8a179982982b",
+ "with_studios": 100,
+ "bytes": 1733172,
+ "sha256": "3c403cc2dfc8274d9feca74959b84353855aeefb8c326982314ee2bd736af250",
  "note": "facts/studios are unavailable on the current site (client-side GraphQL allowlist)."
 }
