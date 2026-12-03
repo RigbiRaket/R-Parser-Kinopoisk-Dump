@@ -25,6 +25,7 @@
 | `videos` | все видео (`video_id`, `title`, `type`, `url`, `embed_url`) |
 | `gallery` | картинки всех типов (`image_type`, `picture_id`, `url`, `width`, `height`) |
 | `releases` | релизы носителей (`type`, `date`, `releaser_ids`) |
+| `persons` | профили персон (`person_id`): рост, дата/место рождения, профессии, **фильмография** и награды |
 | `audience` | аудитория по странам (`country`, `count`) из Apollo-карточки |
 
 ## Установка
@@ -58,7 +59,8 @@ python kinopoisk_dump.py --ids-file ids.txt --sections staff -o out.jsonl --shar
 Флаги: `--sections all|none|staff,seasons,images,facts,studios,awards,reviews,keywords,videos,gallery,...`,
 `--shard-lines N`, `--max-rps`, `--parallel`, `--resume`, `--verbose`,
 `--facts-source graphql|html|none`, `--reviews-limit N` (0 — не собирать),
-`--gallery-pages N` (0 — все страницы каждого типа).
+`--gallery-pages N` (0 — все страницы каждого типа),
+`--persons-limit N` (0 — все персоны из титров).
 
 ## Формат JSONL
 
@@ -91,6 +93,7 @@ python kinopoisk_dump.py --ids-file ids.txt --sections staff -o out.jsonl --shar
   "videos": [{"video_id": 41450, "title": "Трейлер", "type": "trailer", "url": "https://..."}],
   "gallery": [{"image_type": "posters", "picture_id": 3760309, "url": "https://.../orig", "width": 400, "height": 600, "order_no": 1}],
   "releases": [{"type": "BLURAY", "date": "2009-01-27", "releaser_ids": [5], "order_no": 1}],
+  "persons": [{"person_id": 7836, "name": "Киану Ривз", "birth_date": "1964-09-02", "filmography": [{"kp_id": 301, "title_ru": "Матрица", "role": "ACTOR"}]}],
   "audience": [{"country": "США", "count": 13600000, "order_no": 1}]
 }
 ```
@@ -203,6 +206,15 @@ example_dump/       # примеры: sample_100, tables, schema.sql, full/
 
 Раздел `releases` — релизы носителей из Apollo (`releases`):
 `{type, date, releaser_ids}` (DVD, Blu-ray и т.п.).
+
+## Персоны
+
+Раздел `persons` — профили людей из титров со страницы `/name/{id}/` (Apollo):
+`person_id`, имя (RU/оригинал), пол, рост, возраст, дата и место рождения/смерти,
+знак зодиака, постер, профессии, счётчики ролей, жанры, годы фильмографии,
+число браков, а также **фильмография** (`kp_id`, названия, год, роль, персонаж)
+и **награды персоны** (`award`, `year`, `nomination`, `win`, `kp_id`).
+Лимит: `--persons-limit N` (0 — все из титров).
 
 ## Ограничения
 

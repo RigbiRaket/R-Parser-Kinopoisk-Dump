@@ -63,6 +63,7 @@ VIDEO_TYPE_PAGE = BASE + "/film/{id}/video/type/{type}/"
 GALLERY_PAGE = BASE + "/film/{id}/{kind}/"
 GALLERY_TYPES = ("posters", "stills", "screenshots", "concept", "shooting",
                  "fanart", "wall", "promo", "covers")
+NAME_PAGE = BASE + "/name/{id}/"
 
 # --- GraphQL: факты/киноляпы (тот же запрос, что отправляет сайт; allowlist) ---
 TRIVIAS_URL = "https://graphql.kinopoisk.ru/graphql/?operationName=FilmTrivias"
@@ -246,7 +247,7 @@ GENERIC_BACKDROP = (
 SKIPPABLE = (
     "staff", "seasons", "facts", "box_office", "similar",
     "relations", "videos", "stills", "studios", "awards", "reviews",
-    "keywords", "gallery",
+    "keywords", "gallery", "persons",
 )
 
 APOLLO_RELATION_MAP = {
@@ -2100,6 +2101,156 @@ def parse_gallery_page(html: str, kind: str) -> list[dict]:
     return rows
 
 
+def _person_date(node) -> str | None:
+    if isinstance(node, dict):
+        return str(node.get("date") or "")[:10] or None
+    if isinstance(node, str) and node.strip():
+        return node.strip()[:10]
+    return None
+
+
+def parse_person_page(html: str, person_id: int) -> dict | None:
+    """Профиль персоны + фильмография + награды из Apollo `/name/{id}/`."""
+    apollo = _extract_full_apollo(html) or _collect_mini_apollo(html)
+    if not apollo:
+        return None
+    person = None
+    for v in apollo.values():
+        if isinstance(v, dict) and v.get("__typename") == "Person" \
+                and v.get("id") == person_id:
+            person = v
+            break
+    if not person:
+        return None
+
+    out: dict = {
+        "person_id": person_id,
+        "name": clean(person.get("name")),
+        "name_original": clean(person.get("originalName")),
+        "gender": person.get("gender"),
+        "height_cm": as_int(person.get("height")),
+        "age": as_int(person.get("age")),
+        "birth_date": _person_date(person.get("dateOfBirth")),
+        "death_date": _person_date(person.get("dateOfDeath")),
+        "birth_place": clean(person.get("birthPlace")),
+        "death_place": clean(person.get("deathPlace")),
+        "poster_url": _image_url(person.get("poster")),
+    }
+    zodiac = person.get("zodiacSign")
+    if isinstance(zodiac, dict):
+        out["zodiac"] = clean(((zodiac.get("title") or {}).get("russian")))
+
+    genres: list[str] = []
+    for g in (person.get("mainGenres") or []):
+        obj = _resolve_obj(apollo, g)
+        if isinstance(obj, dict) and obj.get("name"):
+            name = clean(obj["name"])
+            if name:
+                genres.append(name)
+    out["main_genres"] = genres or None
+
+    professions: list[str] = []
+    role_counts: dict[str, int] = {}
+    for k, v in person.items():
+        if not isinstance(k, str) or not k.startswith("roles(") \
+                or not isinstance(v, dict):
+            continue
+        for it in (v.get("items") or []):
+            role = it.get("role") or {}
+            slug = role.get("slug")
+            title = clean(((role.get("title") or {}).get("russian")))
+            if title and title not in professions:
+                professions.append(title)
+            total = as_int((it.get("movies") or {}).get("total"))
+            if slug and total is not None:
+                role_counts[slug] = total
+    out["professions"] = professions or None
+    out["role_counts"] = role_counts or None
+
+    years = person.get("filmographyYears")
+    if isinstance(years, dict):
+        out["filmography_years"] = {"start": as_int(years.get("start")),
+                                    "end": as_int(years.get("end"))}
+
+    filmography: list[dict] = []
+    seen: set[tuple] = set()
+    for k, v in person.items():
+        if not isinstance(k, str) or not k.startswith("filmographyRelations") \
+                or not isinstance(v, dict):
+            continue
+        for it in (v.get("items") or []):
+            movie = _resolve_obj(apollo, it.get("movie")) or {}
+            mid = as_int(movie.get("id"))
+            if mid is None:
+                continue
+            title = movie.get("title") or {}
+            role = char = None
+            for pk, pv in it.items():
+                if isinstance(pk, str) and pk.startswith("participations(") \
+                        and isinstance(pv, dict):
+                    for p in (pv.get("items") or []):
+                        role = (p.get("role") or {}).get("slug")
+                        char = clean(p.get("name"))
+                        break
+                    break
+            fp = (mid, role, char or "")
+            if fp in seen:
+                continue
+            seen.add(fp)
+            filmography.append({
+                "kp_id": mid,
+                "title_ru": clean((title or {}).get("russian")),
+                "title_original": clean((title or {}).get("original")),
+                "year": as_int(movie.get("productionYear") or movie.get("year")),
+                "role": role,
+                "character_name": char,
+                "order_no": len(filmography) + 1,
+            })
+    out["filmography"] = filmography or None
+
+    awards: list[dict] = []
+    seen_awards: set[tuple] = set()
+    for k, v in person.items():
+        if not isinstance(k, str) or not k.startswith("awards(") \
+                or not isinstance(v, dict):
+            continue
+        for it in (v.get("items") or []):
+            nom = it.get("nomination") or {}
+            award = nom.get("award") or {}
+            movie = _resolve_obj(apollo, it.get("movie")) or {}
+            row = {
+                "award": clean(award.get("title")),
+                "year": as_int(award.get("year")),
+                "nomination": clean(nom.get("title")),
+                "win": bool(it.get("win")),
+                "kp_id": as_int(movie.get("id")),
+            }
+            key = (row["award"], row["year"], row["nomination"],
+                   row["win"], row["kp_id"])
+            if key in seen_awards:
+                continue
+            seen_awards.add(key)
+            row["order_no"] = len(awards) + 1
+            awards.append(row)
+    out["awards"] = awards or None
+
+    facts: list[dict] = []
+    for k, v in person.items():
+        if isinstance(k, str) and k.startswith("trivias(") \
+                and isinstance(v, dict):
+            for it in (v.get("items") or []):
+                txt = _trivias_text(it.get("text"))
+                if txt:
+                    facts.append({"text": txt, "type": it.get("type"),
+                                  "spoiler": bool(it.get("isSpoiler")),
+                                  "order_no": len(facts) + 1})
+            break
+    out["facts"] = facts or None
+
+    out["marriages_count"] = len(person.get("marriages") or []) or None
+    return out
+
+
 def parse_images_page(html: str, kind: str, limit: int = 10) -> list[dict]:
     soup = BeautifulSoup(html, "lxml")
     rows: list[dict] = []
@@ -2443,7 +2594,7 @@ from pathlib import Path
 
 ALL_SECTIONS = ("staff", "facts", "studios", "box_office", "videos",
                 "seasons", "similar", "relations", "stills",
-                "awards", "reviews", "keywords", "gallery")
+                "awards", "reviews", "keywords", "gallery", "persons")
 
 
 def utc_now() -> str:
@@ -2650,6 +2801,26 @@ def build_record(client, args, skip: set, kp_id: int, *,
         for i, r in enumerate(items, 1):
             r["order_no"] = i
         record["gallery"] = items
+    if "persons" not in skip:
+        limit = int(getattr(args, "persons_limit", 0) or 0)
+        pids: list[int] = []
+        seen_p: set[int] = set()
+        for c in (record.get("credits") or []):
+            pid = c.get("person_id")
+            if isinstance(pid, int) and pid not in seen_p:
+                seen_p.add(pid)
+                pids.append(pid)
+        if limit > 0:
+            pids = pids[:limit]
+        persons: list[dict] = []
+        for pid in pids:
+            ph = client.get(NAME_PAGE.format(id=pid))
+            if not ph:
+                continue
+            prof = parse_person_page(ph, pid)
+            if prof:
+                persons.append(prof)
+        record["persons"] = persons
     record["images"] = res.get("images") or []
     record["audience"] = res.get("audience") or []
     record["releases"] = res.get("releases") or []
@@ -2707,7 +2878,7 @@ def run(ids: list[int], sections: set, out: Path, *,
         max_rps: float, burst: int, parallel: int, retries: int,
         resume: bool, shard_lines: int, verbose: bool,
         facts_source: str = "graphql", reviews_limit: int = 20,
-        gallery_pages: int = 1) -> int:
+        gallery_pages: int = 1, persons_limit: int = 0) -> int:
     skip = set(ALL_SECTIONS) - sections
     gql_session = None
     if "facts" in sections and facts_source == "graphql":
@@ -2721,6 +2892,7 @@ def run(ids: list[int], sections: set, out: Path, *,
         no_raw=True, no_skip=False, with_episode_synopsis=False,
         reviews_limit=max(0, int(reviews_limit)),
         gallery_pages=max(0, int(gallery_pages)),
+        persons_limit=max(0, int(persons_limit)),
     )
     client = HtmlClient(max_rps=max_rps, burst=burst, retries=retries)
 
@@ -2778,6 +2950,7 @@ def interactive() -> int:
     print("  8. Свой набор разделов")
     print("  9. Карточка + награды + рецензии")
     print(" 10. Карточка + видео + галерея")
+    print(" 11. Карточка + профили персон")
     print("  0. Выход")
     choice = ask("Выбор: ", "1")
     if choice == "0":
@@ -2792,6 +2965,7 @@ def interactive() -> int:
         "7": {"stills"},
         "9": {"awards", "reviews"},
         "10": {"videos", "gallery"},
+        "11": {"persons"},
     }
     if choice == "8":
         print("Доступно:", ", ".join(ALL_SECTIONS))
@@ -2848,6 +3022,8 @@ def main(argv=None) -> int:
                    help="рецензий на тайтл (0 — не собирать)")
     p.add_argument("--gallery-pages", type=int, default=1,
                    help="страниц на тип изображений (0 — все)")
+    p.add_argument("--persons-limit", type=int, default=0,
+                   help="профилей персон на тайтл (0 — все из титров)")
     p.add_argument("--verbose", "-v", action="store_true")
     args = p.parse_args(argv)
 
@@ -2872,7 +3048,7 @@ def main(argv=None) -> int:
                parallel=args.parallel, retries=args.retries, resume=args.resume,
                shard_lines=args.shard_lines, verbose=args.verbose,
                facts_source=args.facts_source, reviews_limit=args.reviews_limit,
-               gallery_pages=args.gallery_pages)
+               gallery_pages=args.gallery_pages, persons_limit=args.persons_limit)
 
 
 if __name__ == "__main__":
