@@ -1,0 +1,10 @@
+{"code": "kinopoisk", "name": "Кинопоиск", "id_format": "int", "url_template": "https://www.kinopoisk.ru/film/{id}/"}
+{"code": "imdb", "name": "IMDb", "id_format": "tt\\d+", "url_template": "https://www.imdb.com/title/{id}/"}
+{"code": "tmdb", "name": "TMDB", "id_format": "int", "url_template": "https://www.themoviedb.org/movie/{id}"}
+{"code": "omdb", "name": "OMDb", "id_format": "int", "url_template": "https://www.omdbapi.com/?i={id}"}
+{"code": "tvdb", "name": "TheTVDB", "id_format": "int", "url_template": "https://thetvdb.com/series/{id}"}
+{"code": "trakt", "name": "Trakt", "id_format": "int", "url_template": "https://trakt.tv/shows/{id}"}
+{"code": "mal", "name": "MyAnimeList", "id_format": "int", "url_template": "https://myanimelist.net/anime/{id}"}
+{"code": "shikimori", "name": "Shikimori", "id_format": "int", "url_template": "https://shikimori.one/animes/{id}"}
+{"code": "anilist", "name": "AniList", "id_format": "int", "url_template": "https://anilist.co/anime/{id}"}
+{"code": "kinois", "name": "kino-is", "id_format": "text", "url_template": null}

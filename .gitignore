@@ -1,0 +1,26 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Сборка/дампы
+build/
+raw/
+logs/
+backups/
+*.sqlite3
+*.sqlite3-*
+out*.jsonl
+*.jsonl.done
+
+# Секреты
+.env
+api.txt
+token_kodik.txt
+
+# IDE / ОС
+.vscode/
+.idea/
+Thumbs.db
+Desktop.ini

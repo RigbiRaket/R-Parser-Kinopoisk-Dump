@@ -1,0 +1,23 @@
+{
+ "generated_at": "2026-12-03",
+ "source": "kinopoisk.ru (HTML/Apollo)",
+ "parser": "rpdump.py (kinopoisk_parser.py)",
+ "titles": 100,
+ "kp_id_min": 298,
+ "kp_id_max": 398,
+ "errors": 0,
+ "not_found": 0,
+ "with_credits": 100,
+ "with_images": 100,
+ "with_poster": 100,
+ "with_trailer": 98,
+ "with_similar": 62,
+ "with_seasons": 0,
+ "with_episodes": 0,
+ "with_facts": 0,
+ "with_box_office": 99,
+ "with_studios": 0,
+ "bytes": 653523,
+ "sha256": "7324be3bf94ca4a477697bb13327a18da4bb1d3f78dd71662414273b32ec3d2d",
+ "note": "facts/studios are unavailable on the current site (client-side GraphQL allowlist)."
+}

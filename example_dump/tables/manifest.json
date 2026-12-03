@@ -1,0 +1,117 @@
+{
+ "generated_at": "2026-12-03T03:52:51Z",
+ "source_db": "kp_catalog.sqlite3",
+ "source_bytes": 4926369792,
+ "limit_per_table": 50,
+ "gzip": false,
+ "tables": {
+  "anime_relations": {
+   "rows": 50,
+   "bytes": 22276,
+   "sha256": "5f5b8d4024c29535860ebddae5674cee19ad384d8678b6b1a27e5e14c597190c",
+   "file": "anime_relations.jsonl"
+  },
+  "ext_import_errors": {
+   "rows": 0,
+   "bytes": 0,
+   "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "file": "ext_import_errors.jsonl"
+  },
+  "ext_sync_state": {
+   "rows": 1,
+   "bytes": 164,
+   "sha256": "4801bd9a584f65b4e7675f8841efe5cafc76fcb1b23a613c34b0bed8ecbe6173",
+   "file": "ext_sync_state.jsonl"
+  },
+  "external_id_conflicts": {
+   "rows": 50,
+   "bytes": 21736,
+   "sha256": "aa1d43e247fb915d5229bbbb0d831407c4572742d8d4463cead462a93e9f7379",
+   "file": "external_id_conflicts.jsonl"
+  },
+  "external_ids": {
+   "rows": 50,
+   "bytes": 13875,
+   "sha256": "72222c343668282890090ecee03b8a39c1a0ef966172d1a2e5a35b99bc90bcd5",
+   "file": "external_ids.jsonl"
+  },
+  "hidden_titles": {
+   "rows": 50,
+   "bytes": 3999,
+   "sha256": "9d451c3c3e4116045c6a31914748c760af654b1501fd477d910f23e002f5eb38",
+   "file": "hidden_titles.jsonl"
+  },
+  "hide_rules": {
+   "rows": 1,
+   "bytes": 157,
+   "sha256": "ef3780c97329a5189f64c161812e79c91fb9b686147500fbe0646503f9a31720",
+   "file": "hide_rules.jsonl"
+  },
+  "id_sources": {
+   "rows": 10,
+   "bytes": 1076,
+   "sha256": "2d5e9152251f9c9ee48db301d4a7163c61128ae8ca2293ff46acc4b371643cd1",
+   "file": "id_sources.jsonl"
+  },
+  "import_errors": {
+   "rows": 50,
+   "bytes": 9356,
+   "sha256": "f8f78268dd363523802502b78a5f233fd1cb6696c2237f87c11d052cae391389",
+   "file": "import_errors.jsonl"
+  },
+  "kp_credits": {
+   "rows": 50,
+   "bytes": 9894,
+   "sha256": "f029f0a9ffd2d2c5d09ae008f558515b8a17765f558afa858f3e845a8c3ab772",
+   "file": "kp_credits.jsonl"
+  },
+  "kp_episodes": {
+   "rows": 50,
+   "bytes": 13474,
+   "sha256": "77091ea044e622a04eec4ef05de6790be90bacae3a9cebe484c96f78e86eae5e",
+   "file": "kp_episodes.jsonl"
+  },
+  "kp_facts": {
+   "rows": 50,
+   "bytes": 27758,
+   "sha256": "02eaf1c77ebe21548f25313daa499e9e53a11a7eff61b0d15f7943a6e725fdc2",
+   "file": "kp_facts.jsonl"
+  },
+  "kp_films": {
+   "rows": 50,
+   "bytes": 317656,
+   "sha256": "c135ac78df697531992b13b9cc14bbae8f19d6be55794c8f6378231d05539d57",
+   "file": "kp_films.jsonl"
+  },
+  "kp_images": {
+   "rows": 50,
+   "bytes": 12766,
+   "sha256": "d04e9ea24187f275c52da58f920c175af7ccbac42c0909dd4d7feb46eff9a3e2",
+   "file": "kp_images.jsonl"
+  },
+  "kp_seasons": {
+   "rows": 50,
+   "bytes": 9462,
+   "sha256": "9dfd5a8dbb74a157424ad9b8db8bd913e24125d0a94e87cbe5594207b5f3a1f6",
+   "file": "kp_seasons.jsonl"
+  },
+  "kp_similar": {
+   "rows": 50,
+   "bytes": 6902,
+   "sha256": "ed0cfd5b31ba221253d29976889ece4679b5b669c953b8dbd0e9f17dd2be5dcb",
+   "file": "kp_similar.jsonl"
+  },
+  "source_pages": {
+   "rows": 50,
+   "bytes": 11062,
+   "sha256": "7c6e6b806b4f75c85f34f514559e4e0d5a2bef5fc949544bb57eabfdb7a1106c",
+   "file": "source_pages.jsonl"
+  },
+  "sync_state": {
+   "rows": 4,
+   "bytes": 1673,
+   "sha256": "6f4d2004034609a83f67d8c53bff6b81b8d0d2431c697ed63120bc55e58a038a",
+   "file": "sync_state.jsonl"
+  }
+ }
+}
