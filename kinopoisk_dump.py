@@ -58,6 +58,11 @@ RATINGS_PAGE = BASE + "/film/{id}/ratings/"
 AWARDS_PAGE = BASE + "/film/{id}/awards/"
 REVIEWS_PAGE = BASE + "/film/{id}/reviews/"
 KEYWORDS_PAGE = BASE + "/film/{id}/keywords/"
+VIDEO_PAGE = BASE + "/film/{id}/video/"
+VIDEO_TYPE_PAGE = BASE + "/film/{id}/video/type/{type}/"
+GALLERY_PAGE = BASE + "/film/{id}/{kind}/"
+GALLERY_TYPES = ("posters", "stills", "screenshots", "concept", "shooting",
+                 "fanart", "wall", "promo", "covers")
 
 # --- GraphQL: факты/киноляпы (тот же запрос, что отправляет сайт; allowlist) ---
 TRIVIAS_URL = "https://graphql.kinopoisk.ru/graphql/?operationName=FilmTrivias"
@@ -215,6 +220,7 @@ FILL_FIELDS = (
     "is_imax", "is_3d",
     "premiere_world", "premiere_ru", "premiere_digital", "status",
     "is_released", "poster_url", "backdrop_url", "trailer_url",
+    "logo_url", "cover_square_url", "cover_horizontal_url",
     "content_id", "seasons_count", "episodes_count",
     "audience_count", "related_count", "keywords_count", "trailers_count",
     "soundtracks_count", "posts_count", "premieres_count", "images_total",
@@ -240,7 +246,7 @@ GENERIC_BACKDROP = (
 SKIPPABLE = (
     "staff", "seasons", "facts", "box_office", "similar",
     "relations", "videos", "stills", "studios", "awards", "reviews",
-    "keywords",
+    "keywords", "gallery",
 )
 
 APOLLO_RELATION_MAP = {
@@ -992,6 +998,25 @@ def _parse_film_dict(data: dict, out: dict, apollo: dict) -> None:
     if isinstance(py, int) and py > 0:
         out["production_year"] = py
 
+    # Логотип и обложки из gallery (есть у части тайтлов).
+    gal = data.get("gallery")
+    if isinstance(gal, dict):
+        logos = gal.get("logos")
+        if isinstance(logos, dict):
+            for lk in ("horizontal", "vertical", "square"):
+                url = _image_url(logos.get(lk))
+                if url:
+                    out["logo_url"] = url
+                    break
+        covers = gal.get("covers")
+        if isinstance(covers, dict):
+            sq = _image_url(covers.get("square"))
+            if sq:
+                out["cover_square_url"] = sq
+            hz = _image_url(covers.get("horizontal"))
+            if hz:
+                out["cover_horizontal_url"] = hz
+
     # Счётчики связанных сущностей (из Apollo, без доп. запросов).
     for prefix, key in (
             ("audience", "audience_count"),
@@ -1123,6 +1148,8 @@ def _extract_credits_from_apollo(apollo: dict, film: dict,
                 continue
             char = clean(crew.get("description")) \
                 if role in ("actor", "voice") else None
+            pid = person.get("id")
+            pid = pid if isinstance(pid, int) else None
             fp = (role, name, char or "")
             if fp in seen:
                 continue
@@ -1130,6 +1157,7 @@ def _extract_credits_from_apollo(apollo: dict, film: dict,
             order[role] = order.get(role, 0) + 1
             rows.append({"role_type": role, "name": name,
                          "character_name": char,
+                         "person_id": pid,
                          "order_no": order[role]})
     return rows
 
@@ -1239,6 +1267,27 @@ def _extract_seasons_from_apollo(apollo: dict, film: dict
     return seasons_out, episodes_out
 
 
+def _extract_releases_from_apollo(film: dict) -> list[dict]:
+    """Релизы носителей (DVD/Blu-ray/цифра) из Apollo `releases`."""
+    rows: list[dict] = []
+    for it in (film.get("releases") or []):
+        if not isinstance(it, dict):
+            continue
+        date = str(it.get("date") or "")[:10] or None
+        rtype = it.get("type")
+        ids: list[int] = []
+        for rel in (it.get("releasers") or []):
+            ref = rel.get("__ref") if isinstance(rel, dict) else None
+            if isinstance(ref, str):
+                m = re.search(r":(\d+)$", ref)
+                if m:
+                    ids.append(int(m.group(1)))
+        rows.append({"type": rtype, "date": date,
+                     "releaser_ids": ids or None,
+                     "order_no": len(rows) + 1})
+    return rows
+
+
 def _extract_lookup_from_apollo(apollo: dict, film: dict, out: dict) -> None:
     for field, json_field in (("genres", "genres_json"),
                               ("countries", "countries_json")):
@@ -1308,6 +1357,7 @@ def parse_apollo_full(html: str, kp_id: int) -> dict:
     _parse_film_dict(film, values, apollo)
     _extract_lookup_from_apollo(apollo, film, values)
     result["audience"] = _extract_audience_from_apollo(apollo, film)
+    result["releases"] = _extract_releases_from_apollo(film)
     result["credits"] = _extract_credits_from_apollo(apollo, film, body)
     result["similar"] = _extract_similar_from_apollo(apollo, film, kp_id)
     seasons, episodes = _extract_seasons_from_apollo(apollo, film)
@@ -1952,6 +2002,104 @@ def parse_keywords_page(html: str) -> list[dict]:
     return rows
 
 
+def _abs_url(url: str | None) -> str | None:
+    """Нормализует URL Кинопоиска (`//cdn...` → `https://cdn...`)."""
+    if not isinstance(url, str) or not url.strip():
+        return None
+    u = url.strip()
+    if u.startswith("//"):
+        return "https:" + u
+    return u
+
+
+def _image_url(node) -> str | None:
+    """URL из Apollo-узла Image (`avatarsUrl`/`fallbackUrl`)."""
+    if not isinstance(node, dict):
+        return None
+    return _abs_url(node.get("avatarsUrl") or node.get("fallbackUrl"))
+
+
+def parse_video_page(html: str, kp_id: int) -> list[dict]:
+    """Список видео с серверной страницы /film/{id}/video/."""
+    soup = BeautifulSoup(html, "lxml")
+    rows: list[dict] = []
+    seen: set[int] = set()
+    pattern = re.compile(rf"^/film/{kp_id}/video/(\d+)/$")
+    for a in soup.find_all("a", href=True):
+        m = pattern.match(a["href"])
+        if not m:
+            continue
+        vid = int(m.group(1))
+        if vid in seen:
+            continue
+        title = clean(a.get_text(" ", strip=True))
+        if not title:
+            continue
+        seen.add(vid)
+        rows.append({
+            "video_id": vid,
+            "title": title,
+            "type": None,
+            "url": f"https://www.kinopoisk.ru/film/{kp_id}/video/{vid}/",
+            "embed_url": ("https://widgets.kinopoisk.ru/discovery/trailer/"
+                          f"{vid}?onlyPlayer=1&autoplay=1&cover=1"),
+            "order_no": len(rows) + 1,
+        })
+    return rows
+
+
+def parse_video_ids(html: str, kp_id: int) -> set[int]:
+    return {v["video_id"] for v in parse_video_page(html, kp_id)}
+
+
+def parse_gallery_page(html: str, kind: str) -> list[dict]:
+    """Картинки одного типа с /film/{id}/{kind}/ (оригинал + размеры)."""
+    soup = BeautifulSoup(html, "lxml")
+    rows: list[dict] = []
+    seen: set[int] = set()
+    link_re = re.compile(r"^/picture/(\d+)/$")
+    for a in soup.find_all("a", href=True):
+        m = link_re.match(a["href"])
+        if not m:
+            continue
+        pid = int(m.group(1))
+        if pid in seen:
+            continue
+        # ищем ближайший контейнер ровно с одной картинкой и ссылкой «Оригинал»
+        cont = a.parent
+        orig = None
+        while cont is not None:
+            pics = cont.find_all("a", href=link_re)
+            dl = cont.find("a", href=lambda h: isinstance(h, str)
+                           and h.endswith("/orig"))
+            if len(pics) == 1 and dl is not None:
+                orig = dl.get("href")
+                break
+            cont = cont.parent
+        if not orig:
+            img = a.find("img")
+            orig = (img.get("src") if img else None)
+        orig = _abs_url(orig)
+        if not orig:
+            continue
+        width = height = None
+        if cont is not None:
+            txt = cont.get_text(" ", strip=True)
+            mm = re.search(r"(\d{2,5})\s*[×x]\s*(\d{2,5})", txt)
+            if mm:
+                width, height = int(mm.group(1)), int(mm.group(2))
+        seen.add(pid)
+        rows.append({
+            "image_type": kind,
+            "picture_id": pid,
+            "url": orig,
+            "width": width,
+            "height": height,
+            "order_no": len(rows) + 1,
+        })
+    return rows
+
+
 def parse_images_page(html: str, kind: str, limit: int = 10) -> list[dict]:
     soup = BeautifulSoup(html, "lxml")
     rows: list[dict] = []
@@ -2007,6 +2155,7 @@ def fetch_film(client: HtmlClient, args, skip: set[str], kp_id: int) -> dict:
     seasons = apollo["seasons"]
     episodes = apollo["episodes"]
     audience = apollo.get("audience") or []
+    releases = apollo.get("releases") or []
     flags = apollo["flags"]
     strat = apollo["strategy"]
 
@@ -2202,7 +2351,7 @@ def fetch_film(client: HtmlClient, args, skip: set[str], kp_id: int) -> dict:
             "values": values, "credits": credits,
             "seasons": seasons, "episodes": episodes,
             "similar": similar, "facts": facts, "images": images,
-            "audience": audience,
+            "audience": audience, "releases": releases,
         }
         raw_path, raw_sha256 = save_raw(kp_id, bundle)
 
@@ -2216,7 +2365,7 @@ def fetch_film(client: HtmlClient, args, skip: set[str], kp_id: int) -> dict:
                             or "relations" not in skip),
         "facts": facts,
         "images": images, "keep_stills": keep_stills,
-        "audience": audience,
+        "audience": audience, "releases": releases,
         "apollo_strategy": strat, "apollo_flags": flags,
         "raw_path": raw_path, "raw_sha256": raw_sha256,
     }
@@ -2294,7 +2443,7 @@ from pathlib import Path
 
 ALL_SECTIONS = ("staff", "facts", "studios", "box_office", "videos",
                 "seasons", "similar", "relations", "stills",
-                "awards", "reviews", "keywords")
+                "awards", "reviews", "keywords", "gallery")
 
 
 def utc_now() -> str:
@@ -2466,8 +2615,44 @@ def build_record(client, args, skip: set, kp_id: int, *,
     if "keywords" not in skip:
         kh = client.get(KEYWORDS_PAGE.format(id=kp_id))
         record["keywords"] = parse_keywords_page(kh) if kh else []
+    if "videos" not in skip:
+        vh = client.get(VIDEO_PAGE.format(id=kp_id))
+        vids = parse_video_page(vh, kp_id) if vh else []
+        if vids:
+            type_map: dict[int, str] = {}
+            for t, label in ((1, "trailer"), (34, "tv")):
+                th = client.get(VIDEO_TYPE_PAGE.format(id=kp_id, type=t))
+                for vid in parse_video_ids(th or "", kp_id):
+                    type_map.setdefault(vid, label)
+            for v in vids:
+                v["type"] = type_map.get(v["video_id"], "other")
+        record["videos"] = vids
+    if "gallery" not in skip:
+        pages = int(getattr(args, "gallery_pages", 1) or 0)
+        items: list[dict] = []
+        for kind in GALLERY_TYPES:
+            seen_pics: set[int] = set()
+            page = 1
+            while True:
+                suffix = f"?page={page}" if page > 1 else ""
+                gh = client.get(GALLERY_PAGE.format(id=kp_id, kind=kind) + suffix)
+                if not gh:
+                    break
+                batch = [r for r in parse_gallery_page(gh, kind)
+                         if r["picture_id"] not in seen_pics]
+                if not batch:
+                    break
+                seen_pics.update(r["picture_id"] for r in batch)
+                items.extend(batch)
+                page += 1
+                if (pages and page > pages) or page > 25:
+                    break
+        for i, r in enumerate(items, 1):
+            r["order_no"] = i
+        record["gallery"] = items
     record["images"] = res.get("images") or []
     record["audience"] = res.get("audience") or []
+    record["releases"] = res.get("releases") or []
     return record
 
 
@@ -2521,7 +2706,8 @@ class ShardWriter:
 def run(ids: list[int], sections: set, out: Path, *,
         max_rps: float, burst: int, parallel: int, retries: int,
         resume: bool, shard_lines: int, verbose: bool,
-        facts_source: str = "graphql", reviews_limit: int = 20) -> int:
+        facts_source: str = "graphql", reviews_limit: int = 20,
+        gallery_pages: int = 1) -> int:
     skip = set(ALL_SECTIONS) - sections
     gql_session = None
     if "facts" in sections and facts_source == "graphql":
@@ -2534,6 +2720,7 @@ def run(ids: list[int], sections: set, out: Path, *,
         verbose=verbose, parallel=max(1, parallel), stills_limit=10,
         no_raw=True, no_skip=False, with_episode_synopsis=False,
         reviews_limit=max(0, int(reviews_limit)),
+        gallery_pages=max(0, int(gallery_pages)),
     )
     client = HtmlClient(max_rps=max_rps, burst=burst, retries=retries)
 
@@ -2590,6 +2777,7 @@ def interactive() -> int:
     print("  7. Карточка + изображения (постер/кадры)")
     print("  8. Свой набор разделов")
     print("  9. Карточка + награды + рецензии")
+    print(" 10. Карточка + видео + галерея")
     print("  0. Выход")
     choice = ask("Выбор: ", "1")
     if choice == "0":
@@ -2603,6 +2791,7 @@ def interactive() -> int:
         "6": {"facts"},
         "7": {"stills"},
         "9": {"awards", "reviews"},
+        "10": {"videos", "gallery"},
     }
     if choice == "8":
         print("Доступно:", ", ".join(ALL_SECTIONS))
@@ -2657,6 +2846,8 @@ def main(argv=None) -> int:
                    default="graphql", help="откуда факты (по умолчанию graphql)")
     p.add_argument("--reviews-limit", type=int, default=20,
                    help="рецензий на тайтл (0 — не собирать)")
+    p.add_argument("--gallery-pages", type=int, default=1,
+                   help="страниц на тип изображений (0 — все)")
     p.add_argument("--verbose", "-v", action="store_true")
     args = p.parse_args(argv)
 
@@ -2680,7 +2871,8 @@ def main(argv=None) -> int:
     return run(ids, sections, Path(args.out), max_rps=args.max_rps, burst=args.burst,
                parallel=args.parallel, retries=args.retries, resume=args.resume,
                shard_lines=args.shard_lines, verbose=args.verbose,
-               facts_source=args.facts_source, reviews_limit=args.reviews_limit)
+               facts_source=args.facts_source, reviews_limit=args.reviews_limit,
+               gallery_pages=args.gallery_pages)
 
 
 if __name__ == "__main__":

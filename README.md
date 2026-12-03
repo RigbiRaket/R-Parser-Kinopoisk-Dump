@@ -13,7 +13,7 @@
 | Раздел JSONL | Что внутри |
 |---|---|
 | `film` | карточка: название, год, описание, рейтинги (**в т.ч. критиков**), жанры, страны, постер, трейлер, премьеры, сборы, возраст, **MPAA, место в Топ-250, IMDb/КП, счётчики** |
-| `credits` | актёры и съёмочная группа |
+| `credits` | актёры и съёмочная группа (`person_id` для связи с персонами) |
 | `seasons` / `episodes` | сезоны и серии |
 | `similar` | похожие и «связанные» (сиквелы/приквелы/ремейки) |
 | `images` | постер, фон, кадры |
@@ -22,6 +22,9 @@
 | `awards` | награды и номинации (`award`, `year`, `nomination`, `win`) |
 | `reviews` | рецензии (`author`, `title`, `text`, `date`, `type`), `--reviews-limit` |
 | `keywords` | ключевые слова (`keyword`, `keyword_id`) — до нескольких сотен на тайтл |
+| `videos` | все видео (`video_id`, `title`, `type`, `url`, `embed_url`) |
+| `gallery` | картинки всех типов (`image_type`, `picture_id`, `url`, `width`, `height`) |
+| `releases` | релизы носителей (`type`, `date`, `releaser_ids`) |
 | `audience` | аудитория по странам (`country`, `count`) из Apollo-карточки |
 
 ## Установка
@@ -52,9 +55,10 @@ python kinopoisk_dump.py --from-db kp_catalog.sqlite3 --limit 100 -o sample.json
 python kinopoisk_dump.py --ids-file ids.txt --sections staff -o out.jsonl --shard-lines 10000
 ```
 
-Флаги: `--sections all|none|staff,seasons,images,facts,studios,awards,reviews,keywords,...`,
+Флаги: `--sections all|none|staff,seasons,images,facts,studios,awards,reviews,keywords,videos,gallery,...`,
 `--shard-lines N`, `--max-rps`, `--parallel`, `--resume`, `--verbose`,
-`--facts-source graphql|html|none`, `--reviews-limit N` (0 — не собирать).
+`--facts-source graphql|html|none`, `--reviews-limit N` (0 — не собирать),
+`--gallery-pages N` (0 — все страницы каждого типа).
 
 ## Формат JSONL
 
@@ -75,7 +79,7 @@ python kinopoisk_dump.py --ids-file ids.txt --sections staff -o out.jsonl --shar
     "mpaa_rating": "R", "top250_rank": 4,
     "audience_count": 33, "images_total": 421
   },
-  "credits": [{"role_type": "actor", "name": "Том Хэнкс", "character_name": null}],
+  "credits": [{"role_type": "actor", "name": "Том Хэнкс", "character_name": null, "person_id": 6246}],
   "seasons": [],
   "episodes": [],
   "similar": [{"similar_kp_id": 333, "relation": "sequel"}],
@@ -84,6 +88,9 @@ python kinopoisk_dump.py --ids-file ids.txt --sections staff -o out.jsonl --shar
   "awards": [{"award": "Сатурн", "year": 2000, "nomination": "Лучший фильм", "win": true}],
   "reviews": [{"author": "...", "title": "...", "text": "...", "date": "...", "type": "positive"}],
   "keywords": [{"keyword": "виртуальная реальность", "keyword_id": 1234, "order_no": 1}],
+  "videos": [{"video_id": 41450, "title": "Трейлер", "type": "trailer", "url": "https://..."}],
+  "gallery": [{"image_type": "posters", "picture_id": 3760309, "url": "https://.../orig", "width": 400, "height": 600, "order_no": 1}],
+  "releases": [{"type": "BLURAY", "date": "2009-01-27", "releaser_ids": [5], "order_no": 1}],
   "audience": [{"country": "США", "count": 13600000, "order_no": 1}]
 }
 ```
@@ -161,6 +168,7 @@ example_dump/       # примеры: sample_100, tables, schema.sql, full/
 - `top250_rank`, `top10_rank` — место в Топ-250 / Топ-10 (если есть);
 - `is_imax`, `is_3d` — формат проката;
 - `content_id`, `production_year` — служебный ID и год производства;
+- `logo_url`, `cover_square_url`, `cover_horizontal_url` — логотип и обложки (если есть);
 - `audience_count`, `related_count`, `keywords_count`, `trailers_count`,
   `soundtracks_count`, `posts_count`, `premieres_count`, `images_total` —
   счётчики связанных сущностей.
@@ -175,6 +183,26 @@ example_dump/       # примеры: sample_100, tables, schema.sql, full/
 Раздел `keywords` — серверная страница `/film/{id}/keywords/`:
 `{keyword, keyword_id, order_no}`. У «Матрицы» — 391 слово, у «Терминатора 2» — 345.
 Доступно как секция `keywords` (`--sections all` включает её).
+
+## Видео
+
+Раздел `videos` — серверная страница `/film/{id}/video/`: все ролики тайтла
+(`video_id`, `title`, `type` = `trailer`/`tv`/`other`, `url`, `embed_url`).
+Тип определяется по страницам `type/1` (трейлеры) и `type/34` (ТВ).
+У «Матрицы» — 19 видео, у «Терминатора 2» — 33.
+
+## Галерея
+
+Раздел `gallery` — все типы изображений с legacy-страниц
+`/film/{id}/{posters,stills,screenshots,concept,shooting,fanart,wall,promo,covers}/`:
+`{image_type, picture_id, url (оригинал), width, height, order_no}`.
+По умолчанию берётся 1 страница на тип; `--gallery-pages 0` — все страницы.
+У «Матрицы» — 271 картинка по 9 типам.
+
+## Релизы
+
+Раздел `releases` — релизы носителей из Apollo (`releases`):
+`{type, date, releaser_ids}` (DVD, Blu-ray и т.п.).
 
 ## Ограничения
 
