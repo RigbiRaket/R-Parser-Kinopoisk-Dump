@@ -95,18 +95,18 @@ python kinopoisk_dump.py --ids-file ids.txt --sections staff -o out.jsonl --shar
 
 Поэтому в `schema.sql` и `example_dump/tables/` их нет.
 
-### Полный дамп каталога
+### Полный дамп (в Release)
 
-Полный снимок **фактической** БД (все 18 таблиц, 20 068 741 строка, ~717 МБ в
-`.jsonl.gz`) — в GitHub Release:
+Полный дамп **только тех 7 таблиц, которые производит парсер** (18 157 057 строк,
+~693 МБ в `.jsonl.gz`) — в GitHub Release:
 https://github.com/RigbiRaket/R-Parser-Kinopoisk-Dump/releases/tag/dump-2026-12-03
-Там же `manifest.json` (счётчики, размеры, sha256). В репозиторий он не коммитится.
+Там же `manifest.json` (счётчики, размеры, sha256) и `schema.sql`.
+Внешние/служебные таблицы в дамп не входят. В репозиторий он не коммитится.
 
 ## Структура
 
 ```
 kinopoisk_dump.py   # парсер + терминальное меню + JSONL (один файл)
-export_db.py        # утилита: экспорт SQLite-каталога в JSONL
 requirements.txt
 license.md
 example_dump/       # примеры: sample_100, tables, schema.sql, full/

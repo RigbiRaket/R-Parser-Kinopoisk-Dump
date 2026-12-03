@@ -1,63 +1,13 @@
 {
  "generated_at": "2026-12-03T03:53:07Z",
- "source_db": "kp_catalog.sqlite3",
- "source_bytes": 4926369792,
- "limit_per_table": 0,
- "gzip": true,
+ "source": "kp_catalog.sqlite3",
+ "note": "Только таблицы, которые производит парсер Кинопоиска (см. schema.sql). Внешние/служебные таблицы не включены.",
  "tables": {
-  "anime_relations": {
-   "rows": 23838,
-   "bytes": 1443024,
-   "sha256": "79cfafee8511c629f957ed0ba0eb70dee0154b530089c0dcadb6118e216a0d98",
-   "file": "anime_relations.jsonl.gz"
-  },
-  "ext_import_errors": {
-   "rows": 0,
-   "bytes": 49,
-   "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-   "file": "ext_import_errors.jsonl.gz"
-  },
-  "ext_sync_state": {
-   "rows": 1,
-   "bytes": 164,
-   "sha256": "4801bd9a584f65b4e7675f8841efe5cafc76fcb1b23a613c34b0bed8ecbe6173",
-   "file": "ext_sync_state.jsonl.gz"
-  },
-  "external_id_conflicts": {
-   "rows": 41867,
-   "bytes": 1960684,
-   "sha256": "6884439348d9126ceb05a1485314b477400438d47526fd4d19ab1e8c028c916c",
-   "file": "external_id_conflicts.jsonl.gz"
-  },
-  "external_ids": {
-   "rows": 1808892,
-   "bytes": 21899624,
-   "sha256": "02751d11aef1e3af72d842720f26c3cfb1826a990aa93d9e8f3d00b0fc0e7124",
-   "file": "external_ids.jsonl.gz"
-  },
-  "hidden_titles": {
-   "rows": 16755,
-   "bytes": 52420,
-   "sha256": "fc638bc9476f30c216adaca108da573093ce4c3e2f1ae6c782be7b272c54fd42",
-   "file": "hidden_titles.jsonl.gz"
-  },
-  "hide_rules": {
-   "rows": 1,
-   "bytes": 188,
-   "sha256": "ef3780c97329a5189f64c161812e79c91fb9b686147500fbe0646503f9a31720",
-   "file": "hide_rules.jsonl.gz"
-  },
-  "id_sources": {
-   "rows": 10,
-   "bytes": 368,
-   "sha256": "2d5e9152251f9c9ee48db301d4a7163c61128ae8ca2293ff46acc4b371643cd1",
-   "file": "id_sources.jsonl.gz"
-  },
-  "import_errors": {
-   "rows": 813,
-   "bytes": 10465,
-   "sha256": "286aa7731c8d1c7c7074d30a19d3e7e6885571cb4b58650085cc677b60e6ab67",
-   "file": "import_errors.jsonl.gz"
+  "kp_films": {
+   "rows": 1094932,
+   "bytes": 372127484,
+   "sha256": "0974d665e35f0c00ba0e698c94e8ce10f15e70c9d20cc2b79eec005f09ce2c74",
+   "file": "kp_films.jsonl.gz"
   },
   "kp_credits": {
    "rows": 15688451,
@@ -65,23 +15,17 @@
    "sha256": "abee2d180c1ef55d4dae6ee34c31d90300311d0b40137be2a3a1a7aba5f5c63a",
    "file": "kp_credits.jsonl.gz"
   },
+  "kp_seasons": {
+   "rows": 1560,
+   "bytes": 19128,
+   "sha256": "fc4b3479edabab9c5ba23dcac14f409f63e85930aeaf5a1b4d73f50afba80f54",
+   "file": "kp_seasons.jsonl.gz"
+  },
   "kp_episodes": {
    "rows": 39748,
    "bytes": 2278029,
    "sha256": "14bc4b5f449e3c981b3ba2a4be5325c52436f0eecd0f71a011ddb63130cab6a4",
    "file": "kp_episodes.jsonl.gz"
-  },
-  "kp_facts": {
-   "rows": 53862,
-   "bytes": 6555407,
-   "sha256": "1f4d52d40cbf4cbda630ba7911491a5209514d7617704c803d049733a3e60def",
-   "file": "kp_facts.jsonl.gz"
-  },
-  "kp_films": {
-   "rows": 1094932,
-   "bytes": 372127484,
-   "sha256": "0974d665e35f0c00ba0e698c94e8ce10f15e70c9d20cc2b79eec005f09ce2c74",
-   "file": "kp_films.jsonl.gz"
   },
   "kp_images": {
    "rows": 549846,
@@ -89,29 +33,20 @@
    "sha256": "5160242ccb4d27addb73bfce87dfea8151bc2c463315b68411021c4735d6a37a",
    "file": "kp_images.jsonl.gz"
   },
-  "kp_seasons": {
-   "rows": 1560,
-   "bytes": 19128,
-   "sha256": "fc4b3479edabab9c5ba23dcac14f409f63e85930aeaf5a1b4d73f50afba80f54",
-   "file": "kp_seasons.jsonl.gz"
+  "kp_facts": {
+   "rows": 53862,
+   "bytes": 6555407,
+   "sha256": "1f4d52d40cbf4cbda630ba7911491a5209514d7617704c803d049733a3e60def",
+   "file": "kp_facts.jsonl.gz"
   },
   "kp_similar": {
    "rows": 728658,
    "bytes": 5608228,
    "sha256": "836a8fe9667d806d0d50c99d144a47ca2263ab809bbdcd48a12b58de366b5123",
    "file": "kp_similar.jsonl.gz"
-  },
-  "source_pages": {
-   "rows": 19503,
-   "bytes": 117754,
-   "sha256": "8a9660d0ef7e1155933d2e863ff2c4132c41aa4b88ac2af3081cefdd18450be3",
-   "file": "source_pages.jsonl.gz"
-  },
-  "sync_state": {
-   "rows": 4,
-   "bytes": 664,
-   "sha256": "6f4d2004034609a83f67d8c53bff6b81b8d0d2431c697ed63120bc55e58a038a",
-   "file": "sync_state.jsonl.gz"
   }
- }
+ },
+ "schema": "schema.sql",
+ "total_rows": 18157057,
+ "total_bytes": 726146944
 }
