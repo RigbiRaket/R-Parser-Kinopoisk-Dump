@@ -71,7 +71,8 @@ python kinopoisk_dump.py --merge dump.jsonl -o dump_ext.jsonl
 
 Флаги: `--sections all|none|staff,seasons,images,facts,studios,awards,reviews,keywords,videos,gallery,persons,watch,...`,
 `--shard-lines N`, `--max-rps N` (потолок, по умолчанию 8), `--min-rps N`,
-`--adaptive`/`--no-adaptive` (AIMD), `--parallel`, `--resume`, `--verbose`,
+`--adaptive`/`--no-adaptive` (AIMD), `--gql-rps N` (лимит GraphQL, 0 — выкл),
+`--parallel`, `--resume`, `--verbose`,
 `--person-cache PATH`, `--person-cache-ttl N`, `--person-cache-enabled/--no-person-cache`,
 `--facts-source graphql|html|none`, `--reviews-limit N` (0 — не собирать),
 `--gallery-pages N` (0 — все страницы каждого типа),
@@ -87,7 +88,9 @@ python kinopoisk_dump.py --merge dump.jsonl -o dump_ext.jsonl
 кэшируются (`--person-cache`, `--person-cache-ttl`, `--person-cache-enabled`).
 Замер на 50 тайтлах (одни и те же данные): последовательно 781 с → параллельно
 6 воркеров при 6 rps 217 с (3.6×) → adaptive до 8 rps 178 с (4.4×) →
-сокращение запросов 170 с → прогретый кэш персон **133 с (5.9×)**, 0 блокировок.
+сокращение запросов 170 с → прогретый кэш персон 133 с → параллельная галерея
+**128 с (~6.1×)**, 0 блокировок. Опционально `--gql-rps N` сглаживает GraphQL
+(медленнее, но безопаснее; по умолчанию выключено).
 
 ### Поиск тайтлов
 

@@ -3276,7 +3276,8 @@ def _trivias_text(raw) -> str:
 
 
 def fetch_trivias(kp_id: int, *, session: requests.Session | None = None,
-                  timeout: float = 30.0, tv_series: bool = False) -> list[dict]:
+                  timeout: float = 30.0, tv_series: bool = False,
+                  limiter=None) -> list[dict]:
     """Факты и киноляпы по kp_id разрешённым GraphQL-запросом сайта.
 
     Для фильмов — `FilmTrivias` (`filmId`), для сериалов — `TvSeriesTrivias`
@@ -3306,6 +3307,8 @@ def fetch_trivias(kp_id: int, *, session: requests.Session | None = None,
                               "triviasType": trivias_type},
                 "query": query,
             }
+            if limiter is not None:
+                limiter.acquire()
             try:
                 data = sess.post(url, json=payload, timeout=timeout).json()
             except Exception:  # noqa: BLE001
@@ -3334,7 +3337,7 @@ def fetch_trivias(kp_id: int, *, session: requests.Session | None = None,
 def fill_filmography(person_id: int, role_slugs: list[str], *,
                      session: requests.Session | None = None,
                      pages: int = 0, per_page: int = FILMOGRAPHY_PAGE,
-                     timeout: float = 30.0) -> list[dict]:
+                     timeout: float = 30.0, limiter=None) -> list[dict]:
     """Полная фильмография персоны (`FilmographyItems`, пагинация по ролям)."""
     sess = session
     if sess is None:
@@ -3353,6 +3356,8 @@ def fill_filmography(person_id: int, role_slugs: list[str], *,
                 "seasonSubscriptionsSupported": True,
                 "personId": int(person_id), "roleSlugs": [slug],
             }
+            if limiter is not None:
+                limiter.acquire()
             try:
                 data = sess.post(FILMOGRAPHY_URL, json={
                     "operationName": "FilmographyItems",
@@ -3444,12 +3449,14 @@ def fill_filmography(person_id: int, role_slugs: list[str], *,
 
 # ---------------------------------------------------------------- record
 def fetch_watchability(kp_id: int, *, session=None,
-                       timeout: float = 30.0) -> dict:
+                       timeout: float = 30.0, limiter=None) -> dict:
     """«Где смотреть»: сервисы с ссылками (`MovieWatchability`)."""
     sess = session
     if sess is None:
         sess = requests.Session()
         sess.headers.update(TRIVIAS_HEADERS)
+    if limiter is not None:
+        limiter.acquire()
     try:
         data = sess.post(WATCHABILITY_URL, json={
             "operationName": "MovieWatchability",
@@ -3489,6 +3496,25 @@ def fetch_watchability(kp_id: int, *, session=None,
         "tickets_purchasable": (bool(tk.get("purchasable"))
                                 if isinstance(tk, dict) else None),
     }
+
+
+class GqlLimiter:
+    """Отдельный лимитер для GraphQL-запросов (сглаживает всплески)."""
+
+    def __init__(self, max_rps: float = 8.0, burst: int = 1):
+        self.max_rps = max(0.1, max_rps)
+        self.burst = max(0, int(burst))
+        self._lock = threading.Lock()
+        self._next_slot = time.monotonic() - (self.burst / self.max_rps)
+
+    def acquire(self) -> None:
+        with self._lock:
+            now = time.monotonic()
+            slot = max(now, self._next_slot)
+            self._next_slot = slot + 1.0 / self.max_rps
+        wait = slot - now
+        if wait > 0:
+            time.sleep(wait)
 
 
 class PersonCache:
@@ -3575,7 +3601,8 @@ def build_record(client, args, skip: set, kp_id: int, *,
     record["facts"] = res.get("facts")
     if facts_source == "graphql" and gql_session is not None:
         gql_facts = fetch_trivias(kp_id, session=gql_session,
-                                  tv_series=bool(res.get("is_series")))
+                                  tv_series=bool(res.get("is_series")),
+                                  limiter=getattr(args, "gql_limiter", None))
         if gql_facts:
             record["facts"] = gql_facts
     if "awards" not in skip:
@@ -3611,9 +3638,10 @@ def build_record(client, args, skip: set, kp_id: int, *,
         record["videos"] = vids
     if "gallery" not in skip:
         pages = int(getattr(args, "gallery_pages", 1) or 0)
-        items: list[dict] = []
-        for kind in GALLERY_TYPES:
+
+        def _gallery_kind(kind: str) -> list[dict]:
             seen_pics: set[int] = set()
+            out: list[dict] = []
             page = 1
             while True:
                 suffix = f"?page={page}" if page > 1 else ""
@@ -3625,10 +3653,19 @@ def build_record(client, args, skip: set, kp_id: int, *,
                 if not batch:
                     break
                 seen_pics.update(r["picture_id"] for r in batch)
-                items.extend(batch)
+                out.extend(batch)
                 page += 1
                 if (pages and page > pages) or page > 25:
                     break
+            return out
+
+        gworkers = min(4, len(GALLERY_TYPES))
+        if gworkers > 1:
+            with ThreadPoolExecutor(max_workers=gworkers) as gex:
+                per_kind = list(gex.map(_gallery_kind, GALLERY_TYPES))
+        else:
+            per_kind = [_gallery_kind(k) for k in GALLERY_TYPES]
+        items: list[dict] = [r for sub in per_kind for r in sub]
         for i, r in enumerate(items, 1):
             r["order_no"] = i
         record["gallery"] = items
@@ -3665,7 +3702,8 @@ def build_record(client, args, skip: set, kp_id: int, *,
                 if filmo_full:
                     roles = prof.get("career_roles") or ["ACTOR"]
                     full = fill_filmography(pid, roles, session=f_sess,
-                                            pages=filmo_pages)
+                                            pages=filmo_pages,
+                                            limiter=getattr(args, "gql_limiter", None))
                     if full:
                         prof["filmography"] = full
                 persons.append(prof)
@@ -3675,7 +3713,9 @@ def build_record(client, args, skip: set, kp_id: int, *,
         if wsess is None:
             wsess = requests.Session()
             wsess.headers.update(TRIVIAS_HEADERS)
-        record["watch"] = fetch_watchability(kp_id, session=wsess)
+        record["watch"] = fetch_watchability(
+            kp_id, session=wsess,
+            limiter=getattr(args, "gql_limiter", None))
     record["images"] = res.get("images") or []
     record["audience"] = res.get("audience") or []
     record["releases"] = res.get("releases") or []
@@ -3741,7 +3781,8 @@ def run(ids: list[int], sections: set, out: Path, *,
         adaptive: bool = True, min_rps: float = 2.0,
         person_cache_path: str = "person_cache.jsonl",
         person_cache_ttl: float = 30.0,
-        person_cache_enabled: bool = True) -> int:
+        person_cache_enabled: bool = True,
+        gql_rps: float = 0.0) -> int:
     skip = set(ALL_SECTIONS) - sections
     need_gql = False
     if "facts" in sections and facts_source == "graphql":
@@ -3762,6 +3803,7 @@ def run(ids: list[int], sections: set, out: Path, *,
         return sess
     person_cache = PersonCache(person_cache_path, ttl_days=person_cache_ttl,
                                enabled=person_cache_enabled)
+    gql_limiter = GqlLimiter(gql_rps) if gql_rps and gql_rps > 0 else None
     args = argparse.Namespace(
         verbose=verbose, parallel=max(1, parallel), stills_limit=10,
         no_raw=True, no_skip=False, with_episode_synopsis=False,
@@ -3771,6 +3813,7 @@ def run(ids: list[int], sections: set, out: Path, *,
         filmography_full=bool(filmography_full),
         filmography_pages=max(0, int(filmography_pages)),
         person_cache=person_cache,
+        gql_limiter=gql_limiter,
     )
     client = HtmlClient(max_rps=max_rps, burst=burst, retries=retries,
                         adaptive=adaptive, min_rps=min_rps)
@@ -3932,6 +3975,8 @@ def main(argv=None) -> int:
                    help="нижний предел при adaptive")
     p.add_argument("--adaptive", action=argparse.BooleanOptionalAction,
                    default=True, help="адаптивный rps (AIMD)")
+    p.add_argument("--gql-rps", type=float, default=0.0,
+                   help="лимит GraphQL-запросов/с (0 — без лимита; >0 безопаснее, но медленнее)")
     p.add_argument("--burst", type=int, default=12)
     p.add_argument("--parallel", type=int, default=8)
     p.add_argument("--retries", type=int, default=3)
@@ -4026,6 +4071,7 @@ def main(argv=None) -> int:
         person_cache_path=args.person_cache,
         person_cache_ttl=args.person_cache_ttl,
         person_cache_enabled=args.person_cache_enabled,
+        gql_rps=args.gql_rps,
     )
 
     if args.dictionaries:
