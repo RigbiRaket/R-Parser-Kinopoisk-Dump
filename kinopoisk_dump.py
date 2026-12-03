@@ -499,8 +499,15 @@ class HtmlClient:
     def __init__(self, max_rps: float = 6.0, burst: int = 12,
                  retries: int = 3, max_requests: int = 0,
                  timeout: float = 20.0, warmup: bool = True,
-                 debug_html: bool = False):
+                 debug_html: bool = False, adaptive: bool = False,
+                 min_rps: float = 2.0):
         self.max_rps = max(0.1, max_rps)
+        self.min_rps = max(0.1, min(min_rps, self.max_rps))
+        self.adaptive = bool(adaptive)
+        self.current_rps = (self.max_rps if not self.adaptive
+                            else max(self.min_rps,
+                                     min(self.max_rps, 4.0)))
+        self._ok_since = 0
         self.burst = max(1, int(burst))
         self.retries = max(1, retries)
         self.max_requests = max_requests
@@ -513,7 +520,7 @@ class HtmlClient:
         self._lock = threading.Lock()
         self._local = threading.local()
         # Rate limiter: очередь слотов (с начальным burst)
-        self._next_slot = time.monotonic() - (self.burst - 1) / self.max_rps
+        self._next_slot = time.monotonic() - (self.burst - 1) / self.current_rps
         self._cooldown_until = 0.0
 
     def _make_session(self) -> requests.Session:
@@ -583,18 +590,38 @@ class HtmlClient:
             self.requests += 1
 
     def _throttle(self):
-        """Очередь слотов: строго max_rps в среднем, burst — стартовый запас.
+        """Очередь слотов: строго текущий rps в среднем, burst — стартовый запас.
 
         Каждый поток резервирует свой слот под общим локом, поэтому при
-        параллельных запросах лимит не «переливается».
+        параллельных запросах лимит не «переливается». При `adaptive` текущий
+        rps меняется AIMD (см. `_on_success` / `_on_throttle`).
         """
         with self._lock:
             now = time.monotonic()
+            rate = max(0.1, self.current_rps)
             slot = max(now, self._next_slot, self._cooldown_until)
-            self._next_slot = slot + 1.0 / self.max_rps
+            self._next_slot = slot + 1.0 / rate
         wait_s = slot - now
         if wait_s > 0:
             time.sleep(wait_s)
+
+    def _on_success(self):
+        """AIMD: медленно повышаем rps после серии успехов."""
+        if not self.adaptive:
+            return
+        with self._lock:
+            self._ok_since += 1
+            if self._ok_since >= 20:
+                self._ok_since = 0
+                self.current_rps = min(self.max_rps, self.current_rps + 0.5)
+
+    def _on_throttle(self):
+        """AIMD: мультипликативно снижаем rps при 429/403/антиботе."""
+        if not self.adaptive:
+            return
+        with self._lock:
+            self.current_rps = max(self.min_rps, self.current_rps * 0.6)
+            self._ok_since = 0
 
     def _cooldown(self, seconds: float):
         with self._lock:
@@ -626,6 +653,7 @@ class HtmlClient:
 
             if r.status_code in (429, 403):
                 wait_s = int(r.headers.get("Retry-After", "0") or 0) or (8 * attempt)
+                self._on_throttle()
                 self._cooldown(wait_s)
                 print(f"    ⏳ HTTP {r.status_code} на {url}, пауза {wait_s}с",
                       flush=True)
@@ -648,6 +676,7 @@ class HtmlClient:
                 self.blocked_hits += 1
                 print(f"    🛡 антибот на {url} → {r.url[:80]}", flush=True)
                 self._reset_session()
+                self._on_throttle()
                 self._cooldown(2.0)
                 if blocked_streak >= 2:
                     self.captcha_hits += 1
@@ -659,6 +688,7 @@ class HtmlClient:
                 _save_debug(
                     f"debug_{url.replace('/', '_').replace(':', '_')[:120]}.html",
                     text)
+            self._on_success()
             return text
 
         if last_err:
@@ -2798,6 +2828,35 @@ def parse_person_page(html: str, person_id: int) -> dict | None:
     return out
 
 
+def person_profile_incomplete(prof) -> bool:
+    """Профиль без фильмографии и ролей — вероятно, неполная страница."""
+    if not isinstance(prof, dict) or not prof.get("name"):
+        return True
+    return not prof.get("filmography") and not prof.get("role_counts")
+
+
+def fetch_person(client, person_id: int, *, retries: int = 2) -> dict | None:
+    """Страница персоны с повтором при неполном (частичном) ответе."""
+    last: dict | None = None
+    for _ in range(max(0, retries) + 1):
+        html = client.get(NAME_PAGE.format(id=person_id))
+        if not html:
+            continue
+        prof = parse_person_page(html, person_id)
+        if not prof:
+            continue
+        last = prof
+        if not person_profile_incomplete(prof):
+            return prof
+        # если в HTML есть маркеры Apollo-данных, но профиль пуст — это
+        # действительно персона без фильмографии, повтор не поможет
+        if '"filmographyRelations' in html or '"roles(' in html:
+            return prof
+    if last is not None:
+        last["incomplete"] = True
+    return last
+
+
 def parse_images_page(html: str, kind: str, limit: int = 10) -> list[dict]:
     soup = BeautifulSoup(html, "lxml")
     rows: list[dict] = []
@@ -2841,6 +2900,10 @@ def _save_debug(name: str, html: str | None) -> None:
 # ============================================================
 def fetch_film(client: HtmlClient, args, skip: set[str], kp_id: int) -> dict:
     main_html = client.get(FILM_PAGE.format(id=kp_id))
+    if not main_html:
+        # транзиентный 404/сбой на главной странице — пробуем ещё раз
+        time.sleep(0.5)
+        main_html = client.get(FILM_PAGE.format(id=kp_id))
     if not main_html:
         return {"kp_id": kp_id, "not_found": True}
     final_url = client.last_url() or FILM_PAGE.format(id=kp_id)
@@ -3527,10 +3590,7 @@ def build_record(client, args, skip: set, kp_id: int, *,
             f_sess = requests.Session()
             f_sess.headers.update(TRIVIAS_HEADERS)
         for pid in pids:
-            ph = client.get(NAME_PAGE.format(id=pid))
-            if not ph:
-                continue
-            prof = parse_person_page(ph, pid)
+            prof = fetch_person(client, pid)
             if prof:
                 if filmo_full:
                     roles = prof.get("career_roles") or ["ACTOR"]
@@ -3607,7 +3667,8 @@ def run(ids: list[int], sections: set, out: Path, *,
         resume: bool, shard_lines: int, verbose: bool,
         facts_source: str = "graphql", reviews_limit: int = 20,
         gallery_pages: int = 1, persons_limit: int = 0,
-        filmography_full: bool = False, filmography_pages: int = 0) -> int:
+        filmography_full: bool = False, filmography_pages: int = 0,
+        adaptive: bool = True, min_rps: float = 2.0) -> int:
     skip = set(ALL_SECTIONS) - sections
     need_gql = False
     if "facts" in sections and facts_source == "graphql":
@@ -3635,7 +3696,8 @@ def run(ids: list[int], sections: set, out: Path, *,
         filmography_full=bool(filmography_full),
         filmography_pages=max(0, int(filmography_pages)),
     )
-    client = HtmlClient(max_rps=max_rps, burst=burst, retries=retries)
+    client = HtmlClient(max_rps=max_rps, burst=burst, retries=retries,
+                        adaptive=adaptive, min_rps=min_rps)
 
     done_path = out.with_suffix(out.suffix + ".done")
     done: set[int] = set()
@@ -3687,6 +3749,8 @@ def run(ids: list[int], sections: set, out: Path, *,
     print(f"\nГотово: {ok} тайтлов за {spent:.1f} с → {writer.path}")
     print(f"Секции: {', '.join(sorted(sections)) or 'только карточка'}")
     print(f"Запросов: {client.requests} | ~{rps:.1f} rps | "
+          f"лимит: {client.current_rps:.1f} "
+          f"({'adaptive' if client.adaptive else 'fixed'}) | "
           f"блокировок: {client.blocked_hits}, капч: {client.captcha_hits}")
     return 0
 
@@ -3783,7 +3847,12 @@ def main(argv=None) -> int:
                    help="all | none | список через запятую из " + ",".join(ALL_SECTIONS))
     p.add_argument("--out", "-o", default="out.jsonl")
     p.add_argument("--shard-lines", type=int, default=0, help="строк в части (0 — не резать)")
-    p.add_argument("--max-rps", type=float, default=6.0)
+    p.add_argument("--max-rps", type=float, default=8.0,
+                   help="потолок запросов/с (при --adaptive — цель)")
+    p.add_argument("--min-rps", type=float, default=2.0,
+                   help="нижний предел при adaptive")
+    p.add_argument("--adaptive", action=argparse.BooleanOptionalAction,
+                   default=True, help="адаптивный rps (AIMD)")
     p.add_argument("--burst", type=int, default=12)
     p.add_argument("--parallel", type=int, default=8)
     p.add_argument("--retries", type=int, default=3)
@@ -3868,6 +3937,7 @@ def main(argv=None) -> int:
         gallery_pages=args.gallery_pages, persons_limit=args.persons_limit,
         filmography_full=args.filmography_full,
         filmography_pages=args.filmography_pages,
+        adaptive=args.adaptive, min_rps=args.min_rps,
     )
 
     if args.dictionaries:
