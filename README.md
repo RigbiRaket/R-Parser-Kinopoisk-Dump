@@ -12,7 +12,7 @@
 
 | Раздел JSONL | Что внутри |
 |---|---|
-| `film` | карточка: название, год, описание, рейтинги, жанры, страны, постер, трейлер, премьеры, сборы, возраст |
+| `film` | карточка: название, год, описание, рейтинги (**в т.ч. критиков**), жанры, страны, постер, трейлер, премьеры, сборы, возраст, **MPAA, место в Топ-250, IMDb/КП, счётчики** |
 | `credits` | актёры и съёмочная группа |
 | `seasons` / `episodes` | сезоны и серии |
 | `similar` | похожие и «связанные» (сиквелы/приквелы/ремейки) |
@@ -21,6 +21,7 @@
 | `studios` | студии: производство, спецэффекты, дубляж, прокат (в `film.studios_json`) |
 | `awards` | награды и номинации (`award`, `year`, `nomination`, `win`) |
 | `reviews` | рецензии (`author`, `title`, `text`, `date`, `type`), `--reviews-limit` |
+| `audience` | аудитория по странам (`country`, `count`) из Apollo-карточки |
 
 ## Установка
 
@@ -50,9 +51,9 @@ python kinopoisk_dump.py --from-db kp_catalog.sqlite3 --limit 100 -o sample.json
 python kinopoisk_dump.py --ids-file ids.txt --sections staff -o out.jsonl --shard-lines 10000
 ```
 
-Флаги: `--sections all|none|staff,seasons,...`, `--shard-lines N`, `--max-rps`,
-`--parallel`, `--resume`, `--verbose`, `--facts-source graphql|html|none`,
-`--reviews-limit N` (0 — не собирать).
+Флаги: `--sections all|none|staff,seasons,images,facts,studios,awards,reviews,...`,
+`--shard-lines N`, `--max-rps`, `--parallel`, `--resume`, `--verbose`,
+`--facts-source graphql|html|none`, `--reviews-limit N` (0 — не собирать).
 
 ## Формат JSONL
 
@@ -67,13 +68,21 @@ python kinopoisk_dump.py --ids-file ids.txt --sections staff -o out.jsonl --shar
   "fetched_at": "2026-12-03T12:00:00Z",
   "apollo_strategy": "full_dict",
   "apollo_flags": {"facts_total": 20, "related_movies_total": 35},
-  "film": {"title_ru": "Зеленая миля", "year": 1999, "rating_kp": 9.08},
+  "film": {
+    "title_ru": "Зеленая миля", "year": 1999,
+    "rating_kp": 9.08, "rating_imdb": 8.6,
+    "mpaa_rating": "R", "top250_rank": 4,
+    "audience_count": 33, "images_total": 421
+  },
   "credits": [{"role_type": "actor", "name": "Том Хэнкс", "character_name": null}],
   "seasons": [],
   "episodes": [],
   "similar": [{"similar_kp_id": 333, "relation": "sequel"}],
   "facts": null,
-  "images": [{"image_type": "poster", "url": "https://..."}]
+  "images": [{"image_type": "poster", "url": "https://..."}],
+  "awards": [{"award": "Сатурн", "year": 2000, "nomination": "Лучший фильм", "win": true}],
+  "reviews": [{"author": "...", "title": "...", "text": "...", "date": "...", "type": "positive"}],
+  "audience": [{"country": "США", "count": 13600000, "order_no": 1}]
 }
 ```
 
@@ -128,6 +137,36 @@ example_dump/       # примеры: sample_100, tables, schema.sql, full/
 
 Собираются с серверной страницы `/film/{id}/studio/` (старый HTML): производство,
 спецэффекты, дубляж, прокат. Результат — `film.studios_json` (список названий).
+
+## Награды и рецензии
+
+- **Награды** — таблица `/film/{id}/awards/` (все награды и номинации, а не только
+  15 «главных» из Apollo): `{award, year, nomination, win}`.
+- **Рецензии** — `/film/{id}/reviews/` с пагинацией: `{author, title, text, date,
+  type}` (`type` — positive/negative/neutral). Лимит: `--reviews-limit N`
+  (по умолчанию 20, `0` — не собирать).
+
+## Поля карточки (`film`)
+
+Помимо базовых (название, год, описание, рейтинги КП/IMDb, жанры, страны,
+постер/фон, трейлер, премьеры, сборы, возраст, `studios_json`), карточка содержит:
+
+- `title_localized` — локализованное название;
+- `mpaa_rating` — рейтинг MPAA (`R`, `PG-13`, …);
+- `rating_critics_ru`, `rating_critics_ru_count` — оценка российских критиков;
+- `rating_critics_world`, `rating_critics_world_count` — оценка мировых критиков;
+- `reviews_count`, `planned_to_watch_count` — счётчики рецензий и «собираются смотреть»;
+- `top250_rank`, `top10_rank` — место в Топ-250 / Топ-10 (если есть);
+- `is_imax`, `is_3d` — формат проката;
+- `content_id`, `production_year` — служебный ID и год производства;
+- `audience_count`, `related_count`, `keywords_count`, `trailers_count`,
+  `soundtracks_count`, `posts_count`, `premieres_count`, `images_total` —
+  счётчики связанных сущностей.
+
+## Аудитория
+
+Раздел `audience` — просмотры/покупки по странам из Apollo-карточки:
+`{country, count, order_no}`. Доступен без дополнительных запросов.
 
 ## Ограничения
 

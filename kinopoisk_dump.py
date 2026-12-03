@@ -202,13 +202,21 @@ RELATION_TITLE_MAP = (
 )
 
 FILL_FIELDS = (
-    "content_type", "title_ru", "title_original", "title_alternative_json",
-    "year", "description", "short_description", "slogan",
+    "content_type", "title_ru", "title_original", "title_localized",
+    "title_alternative_json",
+    "year", "production_year", "description", "short_description", "slogan",
     "rating_kp", "rating_kp_count", "rating_imdb", "rating_imdb_count",
-    "duration_minutes", "age_rating",
+    "rating_critics_ru", "rating_critics_ru_count",
+    "rating_critics_world", "rating_critics_world_count",
+    "reviews_count", "planned_to_watch_count",
+    "top250_rank", "top10_rank",
+    "duration_minutes", "age_rating", "mpaa_rating",
+    "is_imax", "is_3d",
     "premiere_world", "premiere_ru", "premiere_digital", "status",
     "is_released", "poster_url", "backdrop_url", "trailer_url",
-    "seasons_count", "episodes_count",
+    "content_id", "seasons_count", "episodes_count",
+    "audience_count", "related_count", "keywords_count", "trailers_count",
+    "soundtracks_count", "posts_count", "premieres_count", "images_total",
     "genres_json", "countries_json", "studios_json", "box_office_json",
     "source_url",
 )
@@ -856,6 +864,9 @@ def _parse_film_dict(data: dict, out: dict, apollo: dict) -> None:
             _set_if_empty(out, "title_ru", clean(title["russian"]))
         if title.get("original"):
             _set_if_empty(out, "title_original", clean(title["original"]))
+        loc = title.get("localized")
+        if isinstance(loc, str) and loc.strip():
+            _set_if_empty(out, "title_localized", clean(loc))
 
     y = data.get("productionYear")
     if isinstance(y, int) and y > 0:
@@ -893,6 +904,39 @@ def _parse_film_dict(data: dict, out: dict, apollo: dict) -> None:
                 out["rating_imdb"] = iv
             if ic is not None:
                 out["rating_imdb_count"] = ic
+        # Критики: российские и мировые, плюс сводка по рецензиям.
+        for src, val_key, cnt_key in (
+                ("russianCritics", "rating_critics_ru", "rating_critics_ru_count"),
+                ("worldwideCritics", "rating_critics_world",
+                 "rating_critics_world_count")):
+            obj = rating.get(src)
+            if isinstance(obj, dict):
+                cv = as_float(obj.get("value"))
+                cc = as_int(obj.get("count"))
+                if cv is not None:
+                    out[val_key] = cv
+                if cc is not None:
+                    out[cnt_key] = cc
+        reviews_obj = rating.get("reviewCount")
+        if isinstance(reviews_obj, dict):
+            rc = as_int(reviews_obj.get("count"))
+            if rc is not None:
+                out["reviews_count"] = rc
+        planned = rating.get("plannedToWatch")
+        if isinstance(planned, dict):
+            pc = as_int(planned.get("count"))
+            if pc is not None:
+                out["planned_to_watch_count"] = pc
+
+    # Списки/топы: место в Топ-250 (если есть).
+    rl = data.get("ratingLists")
+    if isinstance(rl, dict):
+        for slug in ("top250", "top10"):
+            node = rl.get(slug)
+            if isinstance(node, dict):
+                pos = as_int(node.get("position"))
+                if pos is not None:
+                    out[f"{slug}_rank"] = pos
 
     bo = data.get("boxOffice")
     if isinstance(bo, dict):
@@ -924,12 +968,49 @@ def _parse_film_dict(data: dict, out: dict, apollo: dict) -> None:
         if age is not None:
             _set_if_empty(out, "age_rating", _age_rating_from_any(str(age)))
         mpaa = restr.get("mpaa")
+        if mpaa:
+            _set_if_empty(out, "mpaa_rating", str(mpaa).upper())
         if mpaa and not out.get("age_rating"):
             _set_if_empty(out, "age_rating",
                           _age_rating_from_any(str(mpaa)))
     age = data.get("ratingAgeLimits")
     if isinstance(age, str) and age.strip() and not out.get("age_rating"):
         _set_if_empty(out, "age_rating", _age_rating_from_any(age))
+
+    # Технические параметры проката и служебные идентификаторы.
+    ro = data.get("releaseOptions")
+    if isinstance(ro, dict):
+        for src, key in (("isImax", "is_imax"), ("is3d", "is_3d")):
+            if isinstance(ro.get(src), bool):
+                out[key] = 1 if ro[src] else 0
+    cid = data.get("contentId")
+    if isinstance(cid, str) and cid.strip():
+        _set_if_empty(out, "content_id", cid.strip())
+    py = data.get("productionYear")
+    if isinstance(py, int) and py > 0:
+        out["production_year"] = py
+
+    # Счётчики связанных сущностей (из Apollo, без доп. запросов).
+    for prefix, key in (
+            ("audience", "audience_count"),
+            ("relatedMovies", "related_count"),
+            ("keywords", "keywords_count"),
+            ("trailers", "trailers_count"),
+            ("soundtrack", "soundtracks_count"),
+            ("post", "posts_count"),
+            ("premieres", "premieres_count")):
+        total = _paging_total(data, prefix)
+        if total:
+            out[key] = total
+    img_total = 0
+    for k, v in data.items():
+        if isinstance(k, str) and k.startswith("images") \
+                and isinstance(v, dict):
+            t = as_int(v.get("total"))
+            if t and t > img_total:
+                img_total = t
+    if img_total:
+        out["images_total"] = img_total
 
     # Trailer из mainTrailer / trailer / trailerId
     tid: str | None = None
@@ -1173,6 +1254,31 @@ def _extract_lookup_from_apollo(apollo: dict, film: dict, out: dict) -> None:
             _set_if_empty(out, json_field, json_list(names))
 
 
+def _extract_audience_from_apollo(apollo: dict, film: dict) -> list[dict]:
+    """Аудитория по странам (просмотры/покупки) из Apollo: `count` + страна."""
+    rows: list[dict] = []
+    for key, val in film.items():
+        if not isinstance(key, str) or not key.startswith("audience(") \
+                and key != "audience":
+            continue
+        if not isinstance(val, dict):
+            continue
+        for it in (val.get("items") or []):
+            if not isinstance(it, dict):
+                continue
+            count = as_int(it.get("count"))
+            if count is None:
+                continue
+            country_obj = _resolve_obj(apollo, it.get("country")) or {}
+            country = clean(country_obj.get("name")) if isinstance(
+                country_obj, dict) else None
+            rows.append({"country": country, "count": count,
+                         "order_no": len(rows) + 1})
+        if rows:
+            break
+    return rows
+
+
 def parse_apollo_full(html: str, kp_id: int) -> dict:
     result = {"values": {}, "credits": [], "similar": [],
               "seasons": [], "episodes": [], "ok": False,
@@ -1199,6 +1305,7 @@ def parse_apollo_full(html: str, kp_id: int) -> dict:
     values = result["values"]
     _parse_film_dict(film, values, apollo)
     _extract_lookup_from_apollo(apollo, film, values)
+    result["audience"] = _extract_audience_from_apollo(apollo, film)
     result["credits"] = _extract_credits_from_apollo(apollo, film, body)
     result["similar"] = _extract_similar_from_apollo(apollo, film, kp_id)
     seasons, episodes = _extract_seasons_from_apollo(apollo, film)
@@ -1874,6 +1981,7 @@ def fetch_film(client: HtmlClient, args, skip: set[str], kp_id: int) -> dict:
     similar = apollo["similar"]
     seasons = apollo["seasons"]
     episodes = apollo["episodes"]
+    audience = apollo.get("audience") or []
     flags = apollo["flags"]
     strat = apollo["strategy"]
 
@@ -2069,6 +2177,7 @@ def fetch_film(client: HtmlClient, args, skip: set[str], kp_id: int) -> dict:
             "values": values, "credits": credits,
             "seasons": seasons, "episodes": episodes,
             "similar": similar, "facts": facts, "images": images,
+            "audience": audience,
         }
         raw_path, raw_sha256 = save_raw(kp_id, bundle)
 
@@ -2082,6 +2191,7 @@ def fetch_film(client: HtmlClient, args, skip: set[str], kp_id: int) -> dict:
                             or "relations" not in skip),
         "facts": facts,
         "images": images, "keep_stills": keep_stills,
+        "audience": audience,
         "apollo_strategy": strat, "apollo_flags": flags,
         "raw_path": raw_path, "raw_sha256": raw_sha256,
     }
@@ -2329,6 +2439,7 @@ def build_record(client, args, skip: set, kp_id: int, *,
                 break
         record["reviews"] = reviews
     record["images"] = res.get("images") or []
+    record["audience"] = res.get("audience") or []
     return record
 
 
