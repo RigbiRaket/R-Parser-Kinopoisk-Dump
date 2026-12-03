@@ -70,6 +70,8 @@ SEARCH_POSTER_BASE = "https://st.kp.yandex.net"
 LIST_URL = BASE + "/lists/{path}/"
 LIST_PAGE_SIZE = 50
 DICT_PAGE = BASE + "/s/"
+CATALOG_URL = BASE + "/index.php"
+CATALOG_PAGE_SIZE = 11
 
 # --- GraphQL: факты/киноляпы (тот же запрос, что отправляет сайт; allowlist) ---
 TRIVIAS_URL = "https://graphql.kinopoisk.ru/graphql/?operationName=FilmTrivias"
@@ -2405,6 +2407,83 @@ def parse_dictionaries(html: str) -> list[dict]:
     return rows
 
 
+def dictionary_maps(client=None) -> dict[str, dict[str, str]]:
+    """Карты «название → id» из справочников `/s/`."""
+    if client is None:
+        client = HtmlClient(max_rps=3, burst=3)
+    html = client.get(DICT_PAGE)
+    maps: dict[str, dict[str, str]] = {}
+    for r in (parse_dictionaries(html) if html else []):
+        maps.setdefault(r["dict_type"], {})[r["name"].lower()] = r["id"]
+    return maps
+
+
+def _dict_id(maps, dtype: str, value) -> str:
+    v = str(value).strip()
+    if v.isdigit():
+        return v
+    return ((maps or {}).get(dtype) or {}).get(v.lower(), v)
+
+
+def build_catalog_params(*, genres=None, country=None, year_from=None,
+                         year_to=None, mpaa=None, content_type=None,
+                         company=None, page: int = 1, maps=None) -> dict:
+    p = {
+        "level": "7", "from": "forma", "result": "adv",
+        "m_act[from]": "forma", "m_act[what]": "content",
+        "m_act[genre_and]": "on",
+    }
+    if genres:
+        ids = [_dict_id(maps, "genre", g) for g in genres if str(g).strip()]
+        if ids:
+            p["m_act[genre][]"] = ids
+    if country:
+        p["m_act[country]"] = _dict_id(maps, "country", country)
+    if year_from:
+        p["m_act[from_year]"] = str(year_from)
+    if year_to:
+        p["m_act[to_year]"] = str(year_to)
+    if mpaa:
+        p["m_act[mpaa]"] = str(mpaa)
+    if content_type:
+        p["m_act[content_find]"] = content_type
+    if company:
+        p["m_act[company]"] = str(company)
+    if page > 1:
+        p["page"] = str(page)
+    return p
+
+
+def fetch_catalog(*, limit: int = 100, client=None, maps=None,
+                  per_page: int = CATALOG_PAGE_SIZE, **filters) -> list[dict]:
+    """Каталог с фильтрами через `/index.php?result=adv` (SERP)."""
+    if client is None:
+        client = HtmlClient(max_rps=3, burst=3)
+    rows: list[dict] = []
+    seen: set[int] = set()
+    page = 1
+    while True:
+        params = build_catalog_params(page=page, maps=maps, **filters)
+        html = client.get(CATALOG_URL, params=params)
+        if not html:
+            break
+        batch = parse_search_page(html)
+        new = [r for r in batch if r["kp_id"] not in seen]
+        for r in new:
+            seen.add(r["kp_id"])
+        rows.extend(new)
+        if limit and len(rows) >= limit:
+            break
+        if not new:
+            break
+        page += 1
+        if page > 1000:
+            break
+    for i, r in enumerate(rows, 1):
+        r["order_no"] = i
+    return rows[:limit] if limit else rows
+
+
 def random_ids_from_db(db_path: str, n: int) -> list[int]:
     uri = f"file:{Path(db_path).as_posix()}?mode=ro"
     con = sqlite3.connect(uri, uri=True)
@@ -3515,10 +3594,26 @@ def main(argv=None) -> int:
                    help="случайные тайтлы (из БД или Top-250)")
     p.add_argument("--random-count", type=int, default=1,
                    help="сколько случайных тайтлов")
+    p.add_argument("--catalog", action="store_true",
+                   help="каталог с фильтрами (жанр, страна, годы, MPAA, тип)")
+    p.add_argument("--genre", help="жанры: id или названия через запятую")
+    p.add_argument("--country", help="страна: id или название")
+    p.add_argument("--year-from", type=int, help="год от")
+    p.add_argument("--year-to", type=int, help="год до")
+    p.add_argument("--mpaa", help="рейтинг MPAA (G, PG, PG-13, R, …)")
+    p.add_argument("--catalog-type", choices=["film", "series"],
+                   dest="catalog_type", help="фильм или сериал")
+    p.add_argument("--company", help="id компании")
+    p.add_argument("--catalog-limit", type=int, default=100,
+                   help="сколько результатов (0 — все, до ~11 000)")
+    p.add_argument("--catalog-ids", action="store_true",
+                   help="вывести только kp_id каталога")
+    p.add_argument("--catalog-parse", action="store_true",
+                   help="сразу собрать полные карточки каталога")
     args = p.parse_args(argv)
 
     if not any([args.ids, args.ids_file, args.from_db, args.search,
-                args.list, args.dictionaries, args.random]):
+                args.list, args.dictionaries, args.random, args.catalog]):
         return interactive()
 
     if args.sections == "all":
@@ -3558,6 +3653,29 @@ def main(argv=None) -> int:
             return run([r["kp_id"] for r in found], sections,
                        Path(args.out), **run_kwargs)
         write_brief(found, Path(args.out), ids_only=args.list_ids)
+        print(f"Найдено {len(found)} → {args.out}")
+        return 0
+
+    if args.catalog:
+        cclient = HtmlClient(max_rps=args.max_rps, burst=args.burst)
+        genres = [g.strip() for g in (args.genre or "").split(",") if g.strip()]
+        need_maps = any(not g.isdigit() for g in genres) or bool(
+            args.country and not str(args.country).isdigit())
+        maps = dictionary_maps(cclient) if need_maps else None
+        found = fetch_catalog(
+            genres=genres or None, country=args.country,
+            year_from=args.year_from, year_to=args.year_to,
+            mpaa=args.mpaa, content_type=args.catalog_type,
+            company=args.company, limit=args.catalog_limit,
+            client=cclient, maps=maps)
+        if not found:
+            print("Ничего не найдено")
+            return 1
+        if args.catalog_parse:
+            print(f"Найдено {len(found)}, собираю полные карточки…")
+            return run([r["kp_id"] for r in found], sections,
+                       Path(args.out), **run_kwargs)
+        write_brief(found, Path(args.out), ids_only=args.catalog_ids)
         print(f"Найдено {len(found)} → {args.out}")
         return 0
 

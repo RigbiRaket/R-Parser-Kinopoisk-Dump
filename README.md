@@ -61,6 +61,8 @@ python kinopoisk_dump.py --list top250 -o top250.jsonl
 python kinopoisk_dump.py --list popular --list-ids -o ids.txt
 python kinopoisk_dump.py --dictionaries -o dictionaries.jsonl
 python kinopoisk_dump.py --random --random-count 3 -o random.jsonl
+python kinopoisk_dump.py --catalog --genre "боевик" --country "США" --year-from 2000 --year-to 2010 -o catalog.jsonl
+python kinopoisk_dump.py --catalog --genre 3 --catalog-type film --catalog-ids -o ids.txt
 ```
 
 Флаги: `--sections all|none|staff,seasons,images,facts,studios,awards,reviews,keywords,videos,gallery,...`,
@@ -69,7 +71,7 @@ python kinopoisk_dump.py --random --random-count 3 -o random.jsonl
 `--gallery-pages N` (0 — все страницы каждого типа),
 `--persons-limit N` (0 — все персоны из титров),
 `--filmography-full`, `--filmography-pages N` (0 — все).
-Режимы: `--search`, `--list`, `--dictionaries`, `--random` (см. ниже).
+Режимы: `--search`, `--list`, `--dictionaries`, `--random`, `--catalog` (см. ниже).
 
 ### Поиск тайтлов
 
@@ -96,6 +98,19 @@ python kinopoisk_dump.py --random --random-count 3 -o random.jsonl
   жанры, страны, годы, MPAA, типы контента (JSONL: `dict_type`, `id`, `name`).
 - `--random` — случайные тайтлы: из БД (`--from-db`) или, если БД нет, из Top-250.
   `--random-count N` (по умолчанию 1).
+
+### Каталог с фильтрами
+
+`--catalog` + фильтры (форма `/s/` → `/index.php?result=adv`):
+
+- `--genre "боевик"` — жанры: id или названия через запятую;
+- `--country "США"` — страна: id или название;
+- `--year-from 2000`, `--year-to 2010`;
+- `--mpaa R`, `--catalog-type film|series`, `--company ID`.
+
+Названия жанров/стран автоматически переводятся в id через справочники `/s/`.
+Лимит: `--catalog-limit N` (по умолчанию 100, `0` — все). Вывод:
+`--catalog-ids` (только `kp_id`), `--catalog-parse` (сразу полный сбор).
 
 ## Формат JSONL
 

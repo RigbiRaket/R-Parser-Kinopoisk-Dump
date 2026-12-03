@@ -21,6 +21,8 @@ list*.jsonl
 list*.txt
 dict*.jsonl
 random*.jsonl
+catalog*.jsonl
+catalog*.txt
 *.jsonl.done
 
 # Локальный журнал изменений
