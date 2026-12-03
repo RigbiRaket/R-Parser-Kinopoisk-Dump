@@ -103,8 +103,10 @@ python rpdump.py --from-db kp_catalog.sqlite3 --limit 1000 -o big.jsonl --max-rp
 постеры/изображения 100, трейлер 98, связи 62, сборы 99.
 **Ограничение:** факты и студии в этой версии сайта недоступны (см. ниже).
 
-Полный дамп каталога (~4.6 ГБ, все таблицы, JSONL.gz) — в **GitHub Releases**
-(тег `dump-2026-12-03`). В репозиторий он не коммитится из-за размера.
+Полный дамп каталога (18 таблиц, 20 068 741 строка, ~717 МБ в `.jsonl.gz`) —
+в **GitHub Releases**: https://github.com/RigbiRaket/R-Parser-Kinopoisk-Dump/releases/tag/dump-2026-12-03
+Файлы: `<table>.jsonl.gz` + `manifest.json` (счётчики, размеры, sha256).
+В репозиторий он не коммитится из-за размера.
 
 ## Структура
 
