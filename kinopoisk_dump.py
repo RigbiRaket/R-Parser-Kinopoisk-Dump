@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import argparse
+import copy
 import gzip
 import hashlib
 import json
@@ -2090,6 +2091,16 @@ def parse_video_ids(html: str, kp_id: int) -> set[int]:
     return {v["video_id"] for v in parse_video_page(html, kp_id)}
 
 
+def classify_video_type(title: str) -> str:
+    """Тип видео по названию (без доп. запросов к страницам type/)."""
+    t = (title or "").lower()
+    if "трейлер" in t or "trailer" in t:
+        return "trailer"
+    if re.search(r"тв-|\bтв\b|\btv\b|\btv-", t):
+        return "tv"
+    return "other"
+
+
 def parse_gallery_page(html: str, kind: str) -> list[dict]:
     """Картинки одного типа с /film/{id}/{kind}/ (оригинал + размеры)."""
     soup = BeautifulSoup(html, "lxml")
@@ -2848,10 +2859,6 @@ def fetch_person(client, person_id: int, *, retries: int = 2) -> dict | None:
         last = prof
         if not person_profile_incomplete(prof):
             return prof
-        # если в HTML есть маркеры Apollo-данных, но профиль пуст — это
-        # действительно персона без фильмографии, повтор не поможет
-        if '"filmographyRelations' in html or '"roles(' in html:
-            return prof
     if last is not None:
         last["incomplete"] = True
     return last
@@ -3484,6 +3491,66 @@ def fetch_watchability(kp_id: int, *, session=None,
     }
 
 
+class PersonCache:
+    """Кэш профилей персон (`person_id` → профиль) в JSONL, потокобезопасный."""
+
+    def __init__(self, path, ttl_days: float = 30.0, enabled: bool = True):
+        self.path = Path(path) if path else None
+        self.ttl = float(ttl_days) * 86400 if ttl_days else 0.0
+        self.enabled = bool(enabled) and self.path is not None
+        self._lock = threading.Lock()
+        self._data: dict = {}
+        self._fh = None
+        self.hits = 0
+        self.misses = 0
+        if self.enabled:
+            if self.path.exists():
+                for line in self.path.read_text(encoding="utf-8").splitlines():
+                    if not line.strip():
+                        continue
+                    try:
+                        row = json.loads(line)
+                    except Exception:  # noqa: BLE001
+                        continue
+                    pid = row.get("person_id")
+                    if pid is not None:
+                        self._data[int(pid)] = row
+            self._fh = self.path.open("a", encoding="utf-8", newline="\n")
+
+    def get(self, person_id: int) -> dict | None:
+        if not self.enabled:
+            return None
+        with self._lock:
+            row = self._data.get(int(person_id))
+        if not row:
+            return None
+        if self.ttl and (time.time() - float(row.get("_ts", 0))) > self.ttl:
+            return None
+        prof = row.get("profile")
+        if not isinstance(prof, dict) or person_profile_incomplete(prof):
+            return None
+        return copy.deepcopy(prof)
+
+    def put(self, person_id: int, profile: dict) -> None:
+        if not self.enabled or not isinstance(profile, dict):
+            return
+        if profile.get("incomplete"):
+            return
+        row = {"person_id": int(person_id), "_ts": time.time(),
+               "profile": profile}
+        with self._lock:
+            self._data[int(person_id)] = row
+            if self._fh:
+                self._fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+                self._fh.flush()
+
+    def close(self) -> None:
+        with self._lock:
+            if self._fh:
+                self._fh.close()
+                self._fh = None
+
+
 def build_record(client, args, skip: set, kp_id: int, *,
                  gql_session=None, facts_source: str = "graphql") -> dict:
     res = fetch_film(client, args, skip, kp_id)
@@ -3539,14 +3606,8 @@ def build_record(client, args, skip: set, kp_id: int, *,
     if "videos" not in skip:
         vh = client.get(VIDEO_PAGE.format(id=kp_id))
         vids = parse_video_page(vh, kp_id) if vh else []
-        if vids:
-            type_map: dict[int, str] = {}
-            for t, label in ((1, "trailer"), (34, "tv")):
-                th = client.get(VIDEO_TYPE_PAGE.format(id=kp_id, type=t))
-                for vid in parse_video_ids(th or "", kp_id):
-                    type_map.setdefault(vid, label)
-            for v in vids:
-                v["type"] = type_map.get(v["video_id"], "other")
+        for v in vids:
+            v["type"] = classify_video_type(v.get("title"))
         record["videos"] = vids
     if "gallery" not in skip:
         pages = int(getattr(args, "gallery_pages", 1) or 0)
@@ -3582,6 +3643,7 @@ def build_record(client, args, skip: set, kp_id: int, *,
                 pids.append(pid)
         if limit > 0:
             pids = pids[:limit]
+        person_cache = getattr(args, "person_cache", None)
         persons: list[dict] = []
         filmo_full = bool(getattr(args, "filmography_full", False))
         filmo_pages = int(getattr(args, "filmography_pages", 0) or 0)
@@ -3590,7 +3652,15 @@ def build_record(client, args, skip: set, kp_id: int, *,
             f_sess = requests.Session()
             f_sess.headers.update(TRIVIAS_HEADERS)
         for pid in pids:
-            prof = fetch_person(client, pid)
+            prof = person_cache.get(pid) if person_cache is not None else None
+            if prof is not None:
+                person_cache.hits += 1
+            else:
+                if person_cache is not None:
+                    person_cache.misses += 1
+                prof = fetch_person(client, pid)
+                if prof and person_cache is not None:
+                    person_cache.put(pid, prof)
             if prof:
                 if filmo_full:
                     roles = prof.get("career_roles") or ["ACTOR"]
@@ -3668,7 +3738,10 @@ def run(ids: list[int], sections: set, out: Path, *,
         facts_source: str = "graphql", reviews_limit: int = 20,
         gallery_pages: int = 1, persons_limit: int = 0,
         filmography_full: bool = False, filmography_pages: int = 0,
-        adaptive: bool = True, min_rps: float = 2.0) -> int:
+        adaptive: bool = True, min_rps: float = 2.0,
+        person_cache_path: str = "person_cache.jsonl",
+        person_cache_ttl: float = 30.0,
+        person_cache_enabled: bool = True) -> int:
     skip = set(ALL_SECTIONS) - sections
     need_gql = False
     if "facts" in sections and facts_source == "graphql":
@@ -3687,6 +3760,8 @@ def run(ids: list[int], sections: set, out: Path, *,
             sess.headers.update(TRIVIAS_HEADERS)
             gql_local.sess = sess
         return sess
+    person_cache = PersonCache(person_cache_path, ttl_days=person_cache_ttl,
+                               enabled=person_cache_enabled)
     args = argparse.Namespace(
         verbose=verbose, parallel=max(1, parallel), stills_limit=10,
         no_raw=True, no_skip=False, with_episode_synopsis=False,
@@ -3695,6 +3770,7 @@ def run(ids: list[int], sections: set, out: Path, *,
         persons_limit=max(0, int(persons_limit)),
         filmography_full=bool(filmography_full),
         filmography_pages=max(0, int(filmography_pages)),
+        person_cache=person_cache,
     )
     client = HtmlClient(max_rps=max_rps, burst=burst, retries=retries,
                         adaptive=adaptive, min_rps=min_rps)
@@ -3744,6 +3820,7 @@ def run(ids: list[int], sections: set, out: Path, *,
             list(ex.map(worker, ids))
 
     writer.close()
+    person_cache.close()
     spent = time.monotonic() - started
     rps = (client.requests / spent) if spent > 0 else 0.0
     print(f"\nГотово: {ok} тайтлов за {spent:.1f} с → {writer.path}")
@@ -3752,6 +3829,8 @@ def run(ids: list[int], sections: set, out: Path, *,
           f"лимит: {client.current_rps:.1f} "
           f"({'adaptive' if client.adaptive else 'fixed'}) | "
           f"блокировок: {client.blocked_hits}, капч: {client.captcha_hits}")
+    if person_cache.enabled:
+        print(f"Персоны: кэш hits {person_cache.hits}, misses {person_cache.misses}")
     return 0
 
 
@@ -3869,6 +3948,12 @@ def main(argv=None) -> int:
                    help="полная фильмография персон (GraphQL, пагинация)")
     p.add_argument("--filmography-pages", type=int, default=0,
                    help="страниц на роль (0 — все)")
+    p.add_argument("--person-cache", default="person_cache.jsonl",
+                   help="файл кэша профилей персон")
+    p.add_argument("--person-cache-ttl", type=float, default=30.0,
+                   help="срок жизни кэша персон, дней (0 — без устаревания)")
+    p.add_argument("--person-cache-enabled", action=argparse.BooleanOptionalAction,
+                   default=True, help="кэш профилей персон")
     p.add_argument("--verbose", "-v", action="store_true")
     p.add_argument("--search", help="поиск тайтлов по названию (сайт Кинопоиска)")
     p.add_argument("--search-sort", choices=list(SEARCH_SORTS),
@@ -3938,6 +4023,9 @@ def main(argv=None) -> int:
         filmography_full=args.filmography_full,
         filmography_pages=args.filmography_pages,
         adaptive=args.adaptive, min_rps=args.min_rps,
+        person_cache_path=args.person_cache,
+        person_cache_ttl=args.person_cache_ttl,
+        person_cache_enabled=args.person_cache_enabled,
     )
 
     if args.dictionaries:

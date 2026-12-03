@@ -28,6 +28,7 @@ ext*.jsonl
 mini*.jsonl
 bench*.jsonl
 external_ids_cache.jsonl
+person_cache.jsonl
 *.jsonl.done
 
 # Локальный журнал изменений

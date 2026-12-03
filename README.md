@@ -72,6 +72,7 @@ python kinopoisk_dump.py --merge dump.jsonl -o dump_ext.jsonl
 Флаги: `--sections all|none|staff,seasons,images,facts,studios,awards,reviews,keywords,videos,gallery,persons,watch,...`,
 `--shard-lines N`, `--max-rps N` (потолок, по умолчанию 8), `--min-rps N`,
 `--adaptive`/`--no-adaptive` (AIMD), `--parallel`, `--resume`, `--verbose`,
+`--person-cache PATH`, `--person-cache-ttl N`, `--person-cache-enabled/--no-person-cache`,
 `--facts-source graphql|html|none`, `--reviews-limit N` (0 — не собирать),
 `--gallery-pages N` (0 — все страницы каждого типа),
 `--persons-limit N` (0 — все персоны из титров),
@@ -82,9 +83,11 @@ python kinopoisk_dump.py --merge dump.jsonl -o dump_ext.jsonl
 **Скорость.** Тайтлы обрабатываются параллельно (`--parallel N`). Лимит
 запросов — `--max-rps` (потолок, по умолчанию 8); по умолчанию включён
 адаптивный AIMD (`--adaptive`): старт с 4 rps, +0.5 после каждых 20 успехов,
-×0.6 при 429/403/антиботе (нижний предел `--min-rps`). Замер на 50 тайтлах
-(одни и те же данные): последовательно 781 с → параллельно 6 воркеров при
-6 rps 217 с (3.6×) → adaptive до 8 rps **178 с (4.4×)**, 0 блокировок.
+×0.6 при 429/403/антиботе (нижний предел `--min-rps`). Профили персон
+кэшируются (`--person-cache`, `--person-cache-ttl`, `--person-cache-enabled`).
+Замер на 50 тайтлах (одни и те же данные): последовательно 781 с → параллельно
+6 воркеров при 6 rps 217 с (3.6×) → adaptive до 8 rps 178 с (4.4×) →
+сокращение запросов 170 с → прогретый кэш персон **133 с (5.9×)**, 0 блокировок.
 
 ### Поиск тайтлов
 
