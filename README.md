@@ -64,6 +64,9 @@ python kinopoisk_dump.py --dictionaries -o dictionaries.jsonl
 python kinopoisk_dump.py --random --random-count 3 -o random.jsonl
 python kinopoisk_dump.py --catalog --genre "боевик" --country "США" --year-from 2000 --year-to 2010 -o catalog.jsonl
 python kinopoisk_dump.py --catalog --genre 3 --catalog-type film --catalog-ids -o ids.txt
+python kinopoisk_dump.py --external-ids --ids 301,333 -o external_ids.jsonl
+python kinopoisk_dump.py --external-ids --from-db kp_catalog.sqlite3 --limit 1000 -o external_ids.jsonl
+python kinopoisk_dump.py --merge dump.jsonl -o dump_ext.jsonl
 ```
 
 Флаги: `--sections all|none|staff,seasons,images,facts,studios,awards,reviews,keywords,videos,gallery,persons,watch,...`,
@@ -72,7 +75,8 @@ python kinopoisk_dump.py --catalog --genre 3 --catalog-type film --catalog-ids -
 `--gallery-pages N` (0 — все страницы каждого типа),
 `--persons-limit N` (0 — все персоны из титров),
 `--filmography-full`, `--filmography-pages N` (0 — все).
-Режимы: `--search`, `--list`, `--dictionaries`, `--random`, `--catalog` (см. ниже).
+Режимы: `--search`, `--list`, `--dictionaries`, `--random`, `--catalog`,
+`--external-ids` (см. ниже).
 
 ### Поиск тайтлов
 
@@ -112,6 +116,26 @@ python kinopoisk_dump.py --catalog --genre 3 --catalog-type film --catalog-ids -
 Названия жанров/стран автоматически переводятся в id через справочники `/s/`.
 Лимит: `--catalog-limit N` (по умолчанию 100, `0` — все). Вывод:
 `--catalog-ids` (только `kp_id`), `--catalog-parse` (сразу полный сбор).
+
+### Внешние ID (IMDb / TMDB)
+
+На Кинопоиске внешних ID нет, поэтому берём их из **Wikidata** (открытые данные
+CC0, без ключа): свойство `P2603` (Kinopoisk film ID) → `P345` (IMDb),
+`P4947` (TMDB movie), `P4983` (TMDB TV).
+
+```bash
+python kinopoisk_dump.py --external-ids --ids 301,333 -o external_ids.jsonl
+python kinopoisk_dump.py --external-ids --from-db kp_catalog.sqlite3 --limit 1000 -o external_ids.jsonl
+python kinopoisk_dump.py --merge dump.jsonl -o dump_ext.jsonl
+```
+
+Выход JSONL: `kp_id`, `wikidata_id`, `imdb_id`, `tmdb_movie_id`, `tmdb_tv_id`.
+
+- `--external-batch N` — ID на один запрос (по умолчанию 50);
+- `--external-cache PATH` — кэш, чтобы не запрашивать повторно;
+- `--merge dump.jsonl` — дописать `external_ids` в существующий дамп.
+
+Покрытие на тесте — **9 из 10** (IMDb); недостающие остаются `null`.
 
 ## Формат JSONL
 
@@ -166,7 +190,9 @@ python kinopoisk_dump.py --catalog --genre 3 --catalog-type film --catalog-ids -
 ### Что НЕ производит этот парсер
 
 - `anime_relations` — заполняется **Shikimori** (`shikimori_relations_fill.py`), не Кинопоиском.
-- `external_ids`, `id_sources`, `external_id_conflicts`, `ext_*` — связки с IMDb/TMDB/TVDB/Shikimori (другие скрипты).
+- `external_ids`, `id_sources`, `external_id_conflicts`, `ext_*` — в 7 таблицах их нет;
+  для IMDb/TMDB есть отдельный режим `--external-ids` (Wikidata), который пишет
+  JSONL или дописывает `external_ids` в дамп через `--merge`.
 - `hidden_titles`, `hide_rules` — ручные скрытия.
 - `source_pages`, `sync_state`, `import_errors` — служебные журналы обхода.
 

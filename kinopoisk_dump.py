@@ -95,6 +95,10 @@ FILMOGRAPHY_URL = "https://graphql.kinopoisk.ru/graphql/?operationName=Filmograp
 FILMOGRAPHY_QUERY = "query FilmographyItems($personId: Long!, $roleSlugs: [String], $genre: Int = null, $year: YearsRangeInput = null, $orderBy: FilmographyItemOrderBy = YEAR_DESC, $itemsLimit: Int = 10, $itemsOffset: Int = 0, $participationsLimit: Int = 10, $withUserData: Boolean = false, $seasonSubscriptionsSupported: Boolean = false) {\n  person(id: $personId) {\n    id\n    filmographyRelations(roleSlugs: $roleSlugs, limit: $itemsLimit, offset: $itemsOffset, genre: $genre, year: $year, orderBy: $orderBy) {\n      items {\n        movie {\n          id\n          contentId\n          title {\n            russian\n            original\n            __typename\n          }\n          genres {\n            id\n            name\n            __typename\n          }\n          ...MoviePosterGallery\n          rating {\n            kinopoisk {\n              ...KpRatingValue\n              __typename\n            }\n            __typename\n          }\n          countries {\n            id\n            name\n            __typename\n          }\n          viewOption(context: {seasonSubscriptionsSupported: $seasonSubscriptionsSupported}) {\n            buttonText\n            originalButtonText\n            promotionIcons {\n              avatarsUrl\n              fallbackUrl\n              __typename\n            }\n            isAvailableOnline: isWatchable(filter: {anyDevice: false, anyRegion: false})\n            purchasabilityStatus\n            type\n            rightholderLogoUrlForPoster\n            __typename\n          }\n          ...MovieIsTicketsAvailable\n          ... on Film {\n            productionYear\n            isShortFilm\n            ratingLists {\n              top250 {\n                ...MovieRatingListsItem\n                __typename\n              }\n              __typename\n            }\n            __typename\n          }\n          ... on TvSeries {\n            releaseYears {\n              start\n              end\n              __typename\n            }\n            ratingLists {\n              top250 {\n                ...MovieRatingListsItem\n                __typename\n              }\n              __typename\n            }\n            __typename\n          }\n          ... on MiniSeries {\n            releaseYears {\n              start\n              end\n              __typename\n            }\n            __typename\n          }\n          ... on TvShow {\n            releaseYears {\n              start\n              end\n              __typename\n            }\n            __typename\n          }\n          ... on Video {\n            productionYear\n            isShortFilm\n            __typename\n          }\n          ...FilmographyItemUserData @include(if: $withUserData)\n          __typename\n        }\n        participations(limit: $participationsLimit) {\n          items {\n            notice\n            role {\n              title {\n                russian\n                english\n                __typename\n              }\n              slug\n              __typename\n            }\n            ... on CastMovieParticipation {\n              name\n              __typename\n            }\n            ... on StaffMovieParticipation {\n              relatedCast {\n                name\n                person {\n                  id\n                  name\n                  originalName\n                  url\n                  __typename\n                }\n                __typename\n              }\n              __typename\n            }\n            __typename\n          }\n          __typename\n        }\n        salaries {\n          items {\n            amount\n            currency {\n              symbol\n              __typename\n            }\n            note\n            __typename\n          }\n          __typename\n        }\n        __typename\n      }\n      limit\n      offset\n      total\n      __typename\n    }\n    __typename\n  }\n}\n\nfragment KpTicketOptionPurchasable on Movie {\n  ticketOption {\n    purchasable\n    __typename\n  }\n  __typename\n}\n\nfragment Folder on Folder {\n  id\n  name\n  public\n  __typename\n}\n\nfragment MovieUserFolders on Movie {\n  userData {\n    userFolders(offset: 0, limit: 20) {\n      items {\n        ...Folder\n        __typename\n      }\n      __typename\n    }\n    isFavorite\n    __typename\n  }\n  __typename\n}\n\nfragment MoviePosterGallery on Movie {\n  gallery {\n    posters {\n      vertical {\n        avatarsUrl\n        __typename\n      }\n      __typename\n    }\n    logos {\n      rightholderForPoster {\n        avatarsUrl\n        __typename\n      }\n      __typename\n    }\n    __typename\n  }\n  __typename\n}\n\nfragment KpRatingValue on RatingValue {\n  value\n  isActive\n  count\n  __typename\n}\n\nfragment MovieIsTicketsAvailable on Movie {\n  ...KpTicketOptionPurchasable\n  __typename\n}\n\nfragment MovieRatingListsItem on MovieInList {\n  movieListSlug\n  position\n  __typename\n}\n\nfragment FilmographyItemUserData on Movie {\n  userData {\n    watchStatuses {\n      notInterested {\n        value\n        __typename\n      }\n      watched {\n        value\n        __typename\n      }\n      __typename\n    }\n    voting {\n      value\n      votedAt\n      __typename\n    }\n    isPlannedToWatch\n    __typename\n  }\n  ...MovieUserFolders\n  __typename\n}"
 FILMOGRAPHY_PAGE = 50
 FILMOGRAPHY_MAX_PAGES = 50
+WIKIDATA_SPARQL = "https://query.wikidata.org/sparql"
+WIKIDATA_UA = ("R-Parser-Kinopoisk-Dump/0.1 "
+               "(+https://github.com/RigbiRaket/R-Parser-Kinopoisk-Dump)")
+EXTERNAL_CACHE_DEFAULT = "external_ids_cache.jsonl"
 WATCHABILITY_URL = "https://graphql.kinopoisk.ru/graphql/?operationName=MovieWatchability"
 WATCHABILITY_QUERY = "query MovieWatchability($id: Long!, $externalViewOptionsContext: ExternalViewOptionsContextInput, $isAuthorized: Boolean!) {\n  movie(id: $id) {\n    id\n    ...MovieIsTicketsAvailable\n    externalViewOptions(context: $externalViewOptionsContext) {\n      ...ExternalViewOptions\n      __typename\n    }\n    __typename\n  }\n}\n\nfragment KpTicketOptionPurchasable on Movie {\n  ticketOption {\n    purchasable\n    __typename\n  }\n  __typename\n}\n\nfragment ExternalViewOptionContentBrand on ContentBrand {\n  id\n  name\n  gallery {\n    logos {\n      colored {\n        avatarsUrl\n        __typename\n      }\n      square {\n        avatarsUrl\n        __typename\n      }\n      __typename\n    }\n    __typename\n  }\n  colors {\n    main\n    __typename\n  }\n  userData @include(if: $isAuthorized) {\n    isLiked\n    __typename\n  }\n  __typename\n}\n\nfragment ExternalViewOptionAction on ExternalPartnerOption {\n  action {\n    ... on BillingFeaturePurchaseAction {\n      purchaseOptionCustomProperties\n      __typename\n    }\n    ... on PartnerPromoCodePurchaseAction {\n      campaign {\n        id\n        offerText\n        activationUntil\n        legal {\n          text\n          items {\n            __typename\n            key\n            ... on TextTemplateLinkItem {\n              text\n              link\n              __typename\n            }\n          }\n          __typename\n        }\n        __typename\n      }\n      __typename\n    }\n    __typename\n  }\n  __typename\n}\n\nfragment MovieIsTicketsAvailable on Movie {\n  ...KpTicketOptionPurchasable\n  __typename\n}\n\nfragment ExternalViewOptions on ExternalViewOption {\n  ... on ExternalPartnerOption {\n    contentBrand {\n      ...ExternalViewOptionContentBrand\n      __typename\n    }\n    ...ExternalViewOptionAction\n    externalUrl\n    __typename\n  }\n  ... on ExternalBaseOption {\n    contentBrand {\n      ...ExternalViewOptionContentBrand\n      __typename\n    }\n    externalUrl\n    __typename\n  }\n  __typename\n}"
 TRIVIAS_HEADERS = {
@@ -2497,6 +2501,150 @@ def random_ids_from_db(db_path: str, n: int) -> list[int]:
         con.close()
 
 
+def _load_external_cache(path) -> dict:
+    cache: dict = {}
+    if not path:
+        return cache
+    p = Path(path)
+    if not p.exists():
+        return cache
+    for line in p.read_text(encoding="utf-8").splitlines():
+        if not line.strip():
+            continue
+        try:
+            obj = json.loads(line)
+        except Exception:  # noqa: BLE001
+            continue
+        kp = obj.get("kp_id")
+        if kp is not None:
+            cache[str(kp)] = obj
+    return cache
+
+
+def _save_external_cache(path, cache: dict) -> None:
+    if not path:
+        return
+    def _key(x):
+        return int(x) if str(x).isdigit() else 0
+    with Path(path).open("w", encoding="utf-8", newline="\n") as f:
+        for kp in sorted(cache, key=_key):
+            f.write(json.dumps(cache[kp], ensure_ascii=False) + "\n")
+
+
+def _parse_wikidata(data) -> dict:
+    out: dict = {}
+    bindings = (((data or {}).get("results") or {}).get("bindings") or [])
+    for b in bindings:
+        kp = str((b.get("kp") or {}).get("value") or "").strip()
+        if not kp:
+            continue
+        row = out.setdefault(kp, {
+            "kp_id": int(kp) if kp.isdigit() else kp,
+            "wikidata_id": None, "imdb_id": None,
+            "tmdb_movie_id": None, "tmdb_tv_id": None,
+        })
+        if b.get("imdb"):
+            row["imdb_id"] = b["imdb"]["value"]
+        if b.get("tmdb"):
+            row["tmdb_movie_id"] = as_int(b["tmdb"]["value"])
+        if b.get("tmdbTv"):
+            row["tmdb_tv_id"] = as_int(b["tmdbTv"]["value"])
+        if b.get("wd"):
+            row["wikidata_id"] = b["wd"]["value"]
+    return out
+
+
+def fetch_external_ids(ids, *, batch: int = 50,
+                       cache_path: str = EXTERNAL_CACHE_DEFAULT,
+                       timeout: float = 60.0, verbose: bool = False) -> dict:
+    """IMDb/TMDB ID через Wikidata (P2603 → P345/P4947/P4983)."""
+    cache = _load_external_cache(cache_path)
+    pending: list[str] = []
+    seen: set[str] = set()
+    for kp in ids:
+        s = str(int(kp))
+        if s in seen:
+            continue
+        seen.add(s)
+        if s not in cache:
+            pending.append(s)
+
+    sess = requests.Session()
+    sess.headers.update({"User-Agent": WIKIDATA_UA,
+                         "Accept": "application/sparql-results+json"})
+    step = max(1, int(batch))
+    for i in range(0, len(pending), step):
+        chunk = pending[i:i + step]
+        values = " ".join(f'"{x}"' for x in chunk)
+        query = ("SELECT ?kp ?imdb ?tmdb ?tmdbTv ?wd WHERE { "
+                 "VALUES ?kp { " + values + " } "
+                 "?film wdt:P2603 ?kp . "
+                 "OPTIONAL { ?film wdt:P345 ?imdb } "
+                 "OPTIONAL { ?film wdt:P4947 ?tmdb } "
+                 "OPTIONAL { ?film wdt:P4983 ?tmdbTv } "
+                 'BIND(REPLACE(STR(?film), ".*/", "") AS ?wd) }')
+        found: dict = {}
+        try:
+            r = sess.get(WIKIDATA_SPARQL,
+                         params={"query": query, "format": "json"},
+                         timeout=timeout)
+            if r.status_code == 200:
+                found = _parse_wikidata(r.json())
+            elif verbose:
+                print(f"    wikidata HTTP {r.status_code}")
+        except Exception as exc:  # noqa: BLE001
+            if verbose:
+                print(f"    wikidata error: {type(exc).__name__}")
+        for kp in chunk:
+            cache[kp] = found.get(kp) or {
+                "kp_id": int(kp), "wikidata_id": None, "imdb_id": None,
+                "tmdb_movie_id": None, "tmdb_tv_id": None,
+            }
+        _save_external_cache(cache_path, cache)
+        if verbose:
+            print(f"    wikidata: {min(i + step, len(pending))}/{len(pending)}")
+        time.sleep(0.5)
+
+    result: dict = {}
+    for kp in ids:
+        s = str(int(kp))
+        if s in cache:
+            result[int(kp)] = cache[s]
+    return result
+
+
+def merge_external_ids(src_path, out_path, mapping: dict) -> int:
+    """Дописать `external_ids` в JSONL-дамп."""
+    src = Path(src_path)
+    dst = Path(out_path)
+    tmp = dst.with_name(dst.name + ".tmp")
+    updated = 0
+    with src.open("r", encoding="utf-8") as f, \
+            tmp.open("w", encoding="utf-8", newline="\n") as g:
+        for line in f:
+            if not line.strip():
+                continue
+            try:
+                obj = json.loads(line)
+            except Exception:  # noqa: BLE001
+                g.write(line)
+                continue
+            kp = obj.get("kp_id")
+            ext = None
+            if kp is not None:
+                try:
+                    ext = mapping.get(int(kp))
+                except (TypeError, ValueError):
+                    ext = None
+            if ext:
+                obj["external_ids"] = {k: v for k, v in ext.items()
+                                       if k != "kp_id"}
+                updated += 1
+            g.write(json.dumps(obj, ensure_ascii=False) + "\n")
+    tmp.replace(dst)
+    return updated
+
+
 def write_brief(rows: list[dict], out: Path, *, ids_only: bool = False) -> None:
     if ids_only:
         out.write_text("".join(f"{r['kp_id']}\n" for r in rows), encoding="utf-8")
@@ -3669,10 +3817,18 @@ def main(argv=None) -> int:
                    help="вывести только kp_id каталога")
     p.add_argument("--catalog-parse", action="store_true",
                    help="сразу собрать полные карточки каталога")
+    p.add_argument("--external-ids", action="store_true",
+                   help="IMDb/TMDB ID через Wikidata")
+    p.add_argument("--external-batch", type=int, default=50,
+                   help="ID на один запрос Wikidata")
+    p.add_argument("--external-cache", default="external_ids_cache.jsonl",
+                   help="кэш внешних ID (пусто — не кэшировать)")
+    p.add_argument("--merge", help="дописать external_ids в JSONL-дамп")
     args = p.parse_args(argv)
 
     if not any([args.ids, args.ids_file, args.from_db, args.search,
-                args.list, args.dictionaries, args.random, args.catalog]):
+                args.list, args.dictionaries, args.random, args.catalog,
+                args.external_ids, args.merge]):
         return interactive()
 
     if args.sections == "all":
@@ -3713,6 +3869,45 @@ def main(argv=None) -> int:
                        Path(args.out), **run_kwargs)
         write_brief(found, Path(args.out), ids_only=args.list_ids)
         print(f"Найдено {len(found)} → {args.out}")
+        return 0
+
+    if args.external_ids or args.merge:
+        if args.merge:
+            if not Path(args.merge).exists():
+                print("Нет файла:", args.merge)
+                return 1
+            ids = ids_from_file(args.merge)
+        elif args.ids:
+            ids = parse_ids(args.ids)
+        elif args.ids_file:
+            ids = ids_from_file(args.ids_file)
+        elif args.from_db:
+            ids = ids_from_db(args.from_db, args.limit, args.offset,
+                              where=args.where)
+        else:
+            print("Нужны ID: --ids / --ids-file / --from-db / --merge")
+            return 1
+        if not ids:
+            print("ID не заданы.")
+            return 1
+        print(f"Внешние ID: {len(ids)} тайтлов, запрос к Wikidata…")
+        mapping = fetch_external_ids(ids, batch=args.external_batch,
+                                     cache_path=args.external_cache,
+                                     verbose=True)
+        got = sum(1 for v in mapping.values() if v.get("imdb_id"))
+        if args.merge:
+            n = merge_external_ids(args.merge, args.out, mapping)
+            print(f"Обогащено {n} записей → {args.out}")
+        else:
+            out = Path(args.out)
+            with out.open("w", encoding="utf-8", newline="\n") as f:
+                for kp in ids:
+                    row = mapping.get(int(kp)) or {
+                        "kp_id": int(kp), "wikidata_id": None,
+                        "imdb_id": None, "tmdb_movie_id": None,
+                        "tmdb_tv_id": None}
+                    f.write(json.dumps(row, ensure_ascii=False) + "\n")
+            print(f"IMDb найдено: {got}/{len(ids)} → {out}")
         return 0
 
     if args.catalog:
