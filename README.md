@@ -26,6 +26,7 @@
 | `gallery` | картинки всех типов (`image_type`, `picture_id`, `url`, `width`, `height`) |
 | `releases` | релизы носителей (`type`, `date`, `releaser_ids`) |
 | `persons` | профили персон (`person_id`): рост, дата/место рождения, профессии, **фильмография** и награды |
+| `watch` | где смотреть: сервисы, прямые ссылки, логотипы |
 | `audience` | аудитория по странам (`country`, `count`) из Apollo-карточки |
 
 ## Установка
@@ -65,7 +66,7 @@ python kinopoisk_dump.py --catalog --genre "боевик" --country "США" --y
 python kinopoisk_dump.py --catalog --genre 3 --catalog-type film --catalog-ids -o ids.txt
 ```
 
-Флаги: `--sections all|none|staff,seasons,images,facts,studios,awards,reviews,keywords,videos,gallery,...`,
+Флаги: `--sections all|none|staff,seasons,images,facts,studios,awards,reviews,keywords,videos,gallery,persons,watch,...`,
 `--shard-lines N`, `--max-rps`, `--parallel`, `--resume`, `--verbose`,
 `--facts-source graphql|html|none`, `--reviews-limit N` (0 — не собирать),
 `--gallery-pages N` (0 — все страницы каждого типа),
@@ -144,6 +145,7 @@ python kinopoisk_dump.py --catalog --genre 3 --catalog-type film --catalog-ids -
   "gallery": [{"image_type": "posters", "picture_id": 3760309, "url": "https://.../orig", "width": 400, "height": 600, "order_no": 1}],
   "releases": [{"type": "BLURAY", "date": "2009-01-27", "releaser_ids": [5], "order_no": 1}],
   "persons": [{"person_id": 7836, "name": "Киану Ривз", "birth_date": "1964-09-02", "filmography": [{"kp_id": 301, "title_ru": "Матрица", "role": "ACTOR"}]}],
+  "watch": {"services": [{"service": "Okko", "url": "https://okko.tv/...", "logo_url": "https://..."}], "tickets_purchasable": false},
   "audience": [{"country": "США", "count": 13600000, "order_no": 1}]
 }
 ```
@@ -273,6 +275,13 @@ example_dump/       # примеры: sample_100, tables, schema.sql, full/
 местом в Топ-250, жанрами, странами, годами сериала и гонораром.
 Ограничить: `--filmography-pages N` (0 — все; иначе не больше N страниц на роль).
 Пример: Киану Ривз — 145 позиций (122 актёр, 20 продюсер, 2 сценарист, 1 режиссёр).
+
+## Где смотреть
+
+Раздел `watch` — сервисы, где доступен тайтл (GraphQL `MovieWatchability`):
+`services` → `{service, service_id, url, logo_url, billing_feature, kp_back_url}`
+и `tickets_purchasable`. Пример: «Терминатор 2» — Okko, Иви; «Тайный город» —
+Иви, PREMIER; «Зелёная миля» — КИОН. Если сервисов нет, `services` пустой.
 
 ## Ограничения
 

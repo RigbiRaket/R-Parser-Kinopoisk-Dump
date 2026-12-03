@@ -95,6 +95,8 @@ FILMOGRAPHY_URL = "https://graphql.kinopoisk.ru/graphql/?operationName=Filmograp
 FILMOGRAPHY_QUERY = "query FilmographyItems($personId: Long!, $roleSlugs: [String], $genre: Int = null, $year: YearsRangeInput = null, $orderBy: FilmographyItemOrderBy = YEAR_DESC, $itemsLimit: Int = 10, $itemsOffset: Int = 0, $participationsLimit: Int = 10, $withUserData: Boolean = false, $seasonSubscriptionsSupported: Boolean = false) {\n  person(id: $personId) {\n    id\n    filmographyRelations(roleSlugs: $roleSlugs, limit: $itemsLimit, offset: $itemsOffset, genre: $genre, year: $year, orderBy: $orderBy) {\n      items {\n        movie {\n          id\n          contentId\n          title {\n            russian\n            original\n            __typename\n          }\n          genres {\n            id\n            name\n            __typename\n          }\n          ...MoviePosterGallery\n          rating {\n            kinopoisk {\n              ...KpRatingValue\n              __typename\n            }\n            __typename\n          }\n          countries {\n            id\n            name\n            __typename\n          }\n          viewOption(context: {seasonSubscriptionsSupported: $seasonSubscriptionsSupported}) {\n            buttonText\n            originalButtonText\n            promotionIcons {\n              avatarsUrl\n              fallbackUrl\n              __typename\n            }\n            isAvailableOnline: isWatchable(filter: {anyDevice: false, anyRegion: false})\n            purchasabilityStatus\n            type\n            rightholderLogoUrlForPoster\n            __typename\n          }\n          ...MovieIsTicketsAvailable\n          ... on Film {\n            productionYear\n            isShortFilm\n            ratingLists {\n              top250 {\n                ...MovieRatingListsItem\n                __typename\n              }\n              __typename\n            }\n            __typename\n          }\n          ... on TvSeries {\n            releaseYears {\n              start\n              end\n              __typename\n            }\n            ratingLists {\n              top250 {\n                ...MovieRatingListsItem\n                __typename\n              }\n              __typename\n            }\n            __typename\n          }\n          ... on MiniSeries {\n            releaseYears {\n              start\n              end\n              __typename\n            }\n            __typename\n          }\n          ... on TvShow {\n            releaseYears {\n              start\n              end\n              __typename\n            }\n            __typename\n          }\n          ... on Video {\n            productionYear\n            isShortFilm\n            __typename\n          }\n          ...FilmographyItemUserData @include(if: $withUserData)\n          __typename\n        }\n        participations(limit: $participationsLimit) {\n          items {\n            notice\n            role {\n              title {\n                russian\n                english\n                __typename\n              }\n              slug\n              __typename\n            }\n            ... on CastMovieParticipation {\n              name\n              __typename\n            }\n            ... on StaffMovieParticipation {\n              relatedCast {\n                name\n                person {\n                  id\n                  name\n                  originalName\n                  url\n                  __typename\n                }\n                __typename\n              }\n              __typename\n            }\n            __typename\n          }\n          __typename\n        }\n        salaries {\n          items {\n            amount\n            currency {\n              symbol\n              __typename\n            }\n            note\n            __typename\n          }\n          __typename\n        }\n        __typename\n      }\n      limit\n      offset\n      total\n      __typename\n    }\n    __typename\n  }\n}\n\nfragment KpTicketOptionPurchasable on Movie {\n  ticketOption {\n    purchasable\n    __typename\n  }\n  __typename\n}\n\nfragment Folder on Folder {\n  id\n  name\n  public\n  __typename\n}\n\nfragment MovieUserFolders on Movie {\n  userData {\n    userFolders(offset: 0, limit: 20) {\n      items {\n        ...Folder\n        __typename\n      }\n      __typename\n    }\n    isFavorite\n    __typename\n  }\n  __typename\n}\n\nfragment MoviePosterGallery on Movie {\n  gallery {\n    posters {\n      vertical {\n        avatarsUrl\n        __typename\n      }\n      __typename\n    }\n    logos {\n      rightholderForPoster {\n        avatarsUrl\n        __typename\n      }\n      __typename\n    }\n    __typename\n  }\n  __typename\n}\n\nfragment KpRatingValue on RatingValue {\n  value\n  isActive\n  count\n  __typename\n}\n\nfragment MovieIsTicketsAvailable on Movie {\n  ...KpTicketOptionPurchasable\n  __typename\n}\n\nfragment MovieRatingListsItem on MovieInList {\n  movieListSlug\n  position\n  __typename\n}\n\nfragment FilmographyItemUserData on Movie {\n  userData {\n    watchStatuses {\n      notInterested {\n        value\n        __typename\n      }\n      watched {\n        value\n        __typename\n      }\n      __typename\n    }\n    voting {\n      value\n      votedAt\n      __typename\n    }\n    isPlannedToWatch\n    __typename\n  }\n  ...MovieUserFolders\n  __typename\n}"
 FILMOGRAPHY_PAGE = 50
 FILMOGRAPHY_MAX_PAGES = 50
+WATCHABILITY_URL = "https://graphql.kinopoisk.ru/graphql/?operationName=MovieWatchability"
+WATCHABILITY_QUERY = "query MovieWatchability($id: Long!, $externalViewOptionsContext: ExternalViewOptionsContextInput, $isAuthorized: Boolean!) {\n  movie(id: $id) {\n    id\n    ...MovieIsTicketsAvailable\n    externalViewOptions(context: $externalViewOptionsContext) {\n      ...ExternalViewOptions\n      __typename\n    }\n    __typename\n  }\n}\n\nfragment KpTicketOptionPurchasable on Movie {\n  ticketOption {\n    purchasable\n    __typename\n  }\n  __typename\n}\n\nfragment ExternalViewOptionContentBrand on ContentBrand {\n  id\n  name\n  gallery {\n    logos {\n      colored {\n        avatarsUrl\n        __typename\n      }\n      square {\n        avatarsUrl\n        __typename\n      }\n      __typename\n    }\n    __typename\n  }\n  colors {\n    main\n    __typename\n  }\n  userData @include(if: $isAuthorized) {\n    isLiked\n    __typename\n  }\n  __typename\n}\n\nfragment ExternalViewOptionAction on ExternalPartnerOption {\n  action {\n    ... on BillingFeaturePurchaseAction {\n      purchaseOptionCustomProperties\n      __typename\n    }\n    ... on PartnerPromoCodePurchaseAction {\n      campaign {\n        id\n        offerText\n        activationUntil\n        legal {\n          text\n          items {\n            __typename\n            key\n            ... on TextTemplateLinkItem {\n              text\n              link\n              __typename\n            }\n          }\n          __typename\n        }\n        __typename\n      }\n      __typename\n    }\n    __typename\n  }\n  __typename\n}\n\nfragment MovieIsTicketsAvailable on Movie {\n  ...KpTicketOptionPurchasable\n  __typename\n}\n\nfragment ExternalViewOptions on ExternalViewOption {\n  ... on ExternalPartnerOption {\n    contentBrand {\n      ...ExternalViewOptionContentBrand\n      __typename\n    }\n    ...ExternalViewOptionAction\n    externalUrl\n    __typename\n  }\n  ... on ExternalBaseOption {\n    contentBrand {\n      ...ExternalViewOptionContentBrand\n      __typename\n    }\n    externalUrl\n    __typename\n  }\n  __typename\n}"
 TRIVIAS_HEADERS = {
     "User-Agent": ("Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:161.0) "
                    "Gecko/20100101 Firefox/161.0"),
@@ -259,7 +261,7 @@ GENERIC_BACKDROP = (
 SKIPPABLE = (
     "staff", "seasons", "facts", "box_office", "similar",
     "relations", "videos", "stills", "studios", "awards", "reviews",
-    "keywords", "gallery", "persons",
+    "keywords", "gallery", "persons", "watch",
 )
 
 APOLLO_RELATION_MAP = {
@@ -3002,7 +3004,8 @@ from pathlib import Path
 
 ALL_SECTIONS = ("staff", "facts", "studios", "box_office", "videos",
                 "seasons", "similar", "relations", "stills",
-                "awards", "reviews", "keywords", "gallery", "persons")
+                "awards", "reviews", "keywords", "gallery", "persons",
+                "watch")
 
 
 def utc_now() -> str:
@@ -3233,6 +3236,54 @@ def fill_filmography(person_id: int, role_slugs: list[str], *,
 
 
 # ---------------------------------------------------------------- record
+def fetch_watchability(kp_id: int, *, session=None,
+                       timeout: float = 30.0) -> dict:
+    """«Где смотреть»: сервисы с ссылками (`MovieWatchability`)."""
+    sess = session
+    if sess is None:
+        sess = requests.Session()
+        sess.headers.update(TRIVIAS_HEADERS)
+    try:
+        data = sess.post(WATCHABILITY_URL, json={
+            "operationName": "MovieWatchability",
+            "variables": {"id": int(kp_id),
+                          "externalViewOptionsContext": None,
+                          "isAuthorized": False},
+            "query": WATCHABILITY_QUERY,
+        }, timeout=timeout).json()
+    except Exception:  # noqa: BLE001
+        return {"services": [], "tickets_purchasable": None}
+    movie = None
+    if isinstance(data, dict) and isinstance(data.get("data"), dict):
+        movie = data["data"].get("movie")
+    movie = movie or {}
+    services: list[dict] = []
+    for o in (movie.get("externalViewOptions") or []):
+        if not isinstance(o, dict):
+            continue
+        brand = o.get("contentBrand") or {}
+        logos = (brand.get("gallery") or {}).get("logos") or {}
+        logo = _image_url(logos.get("colored") or logos.get("square"))
+        action = o.get("action") or {}
+        props = action.get("purchaseOptionCustomProperties") or {}
+        services.append({
+            "service_id": brand.get("id"),
+            "service": clean(brand.get("name")),
+            "logo_url": logo,
+            "url": o.get("externalUrl"),
+            "billing_feature": props.get("billingFeatureName"),
+            "kp_back_url": props.get("kpBackUrl"),
+            "action_type": action.get("__typename"),
+            "order_no": len(services) + 1,
+        })
+    tk = movie.get("ticketOption") or {}
+    return {
+        "services": services,
+        "tickets_purchasable": (bool(tk.get("purchasable"))
+                                if isinstance(tk, dict) else None),
+    }
+
+
 def build_record(client, args, skip: set, kp_id: int, *,
                  gql_session=None, facts_source: str = "graphql") -> dict:
     res = fetch_film(client, args, skip, kp_id)
@@ -3352,6 +3403,12 @@ def build_record(client, args, skip: set, kp_id: int, *,
                         prof["filmography"] = full
                 persons.append(prof)
         record["persons"] = persons
+    if "watch" not in skip:
+        wsess = gql_session
+        if wsess is None:
+            wsess = requests.Session()
+            wsess.headers.update(TRIVIAS_HEADERS)
+        record["watch"] = fetch_watchability(kp_id, session=wsess)
     record["images"] = res.get("images") or []
     record["audience"] = res.get("audience") or []
     record["releases"] = res.get("releases") or []
@@ -3485,6 +3542,7 @@ def interactive() -> int:
     print("  9. Карточка + награды + рецензии")
     print(" 10. Карточка + видео + галерея")
     print(" 11. Карточка + профили персон")
+    print(" 12. Карточка + где смотреть")
     print("  0. Выход")
     choice = ask("Выбор: ", "1")
     if choice == "0":
@@ -3500,6 +3558,7 @@ def interactive() -> int:
         "9": {"awards", "reviews"},
         "10": {"videos", "gallery"},
         "11": {"persons"},
+        "12": {"watch"},
     }
     if choice == "8":
         print("Доступно:", ", ".join(ALL_SECTIONS))

@@ -23,6 +23,7 @@ dict*.jsonl
 random*.jsonl
 catalog*.jsonl
 catalog*.txt
+watch*.jsonl
 *.jsonl.done
 
 # Локальный журнал изменений
