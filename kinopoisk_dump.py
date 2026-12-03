@@ -56,6 +56,31 @@ IMAGES_PAGE = BASE + "/film/{id}/images/"
 TRAILER_PAGE = BASE + "/film/{id}/trailer/"
 RATINGS_PAGE = BASE + "/film/{id}/ratings/"
 
+# --- GraphQL: факты/киноляпы (тот же запрос, что отправляет сайт; allowlist) ---
+TRIVIAS_URL = "https://graphql.kinopoisk.ru/graphql/?operationName=FilmTrivias"
+TRIVIAS_QUERY = (
+    "query FilmTrivias($filmId: Long!, $triviasType: TriviaType!, "
+    "$triviasLimit: Int = 10, $triviasOffset: Int = 0) { "
+    "film(id: $filmId) { id trivias(type: $triviasType, limit: $triviasLimit, "
+    "offset: $triviasOffset) { items { id isSpoiler text type __typename } "
+    "total limit offset __typename } __typename } }"
+)
+TRIVIAS_MAX_LIMIT = 30  # сервер: max allowed value is 30
+TRIVIAS_HEADERS = {
+    "User-Agent": ("Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:161.0) "
+                   "Gecko/20100101 Firefox/161.0"),
+    "Accept": "*/*",
+    "Accept-Language": "ru,en;q=0.9",
+    "Referer": "https://www.kinopoisk.ru/",
+    "content-type": "application/json",
+    "service-id": "25",
+    "x-preferred-language": "ru",
+    "Origin": "https://www.kinopoisk.ru",
+    "Sec-Fetch-Dest": "empty",
+    "Sec-Fetch-Mode": "cors",
+    "Sec-Fetch-Site": "same-site",
+}
+
 # ============================================================
 #                    КОНСТАНТЫ / РЕГЕКСПЫ
 # ============================================================
@@ -2111,8 +2136,62 @@ def ids_from_db(db_path: str, limit: int, offset: int = 0,
         con.close()
 
 
+# ---------------------------------------------------------------- facts (GraphQL)
+def _trivias_text(raw) -> str:
+    """Текст факта: снять HTML-теги и сущности (в GraphQL приходят ссылки)."""
+    if not raw:
+        return ""
+    return clean(BeautifulSoup(str(raw), "lxml").get_text(" ", strip=True)) or ""
+
+
+def fetch_trivias(kp_id: int, *, session: requests.Session | None = None,
+                  timeout: float = 30.0) -> list[dict]:
+    """Факты и киноляпы по kp_id разрешённым GraphQL-запросом сайта.
+
+    Возвращает `[{text, type, spoiler, order_no}]` (`type` — `fact`/`blooper`).
+    При ошибке/блокировке — пустой список (сбор не роняем).
+    """
+    sess = session
+    if sess is None:
+        sess = requests.Session()
+        sess.headers.update(TRIVIAS_HEADERS)
+    rows: list[dict] = []
+    order = 0
+    for trivias_type, kind in (("FACT", "fact"), ("BLOOPER", "blooper")):
+        offset = 0
+        while True:
+            payload = {
+                "operationName": "FilmTrivias",
+                "variables": {"triviasLimit": TRIVIAS_MAX_LIMIT,
+                              "triviasOffset": offset,
+                              "filmId": int(kp_id),
+                              "triviasType": trivias_type},
+                "query": TRIVIAS_QUERY,
+            }
+            try:
+                data = sess.post(TRIVIAS_URL, json=payload, timeout=timeout).json()
+            except Exception:  # noqa: BLE001
+                return rows
+            tr = (data.get("data") or {}).get("film", {}).get("trivias") or {}
+            items = tr.get("items") or []
+            for it in items:
+                text = _trivias_text(it.get("text"))
+                if not text:
+                    continue
+                order += 1
+                rows.append({"text": text, "type": kind,
+                             "spoiler": 1 if it.get("isSpoiler") else 0,
+                             "order_no": order})
+            total = int(tr.get("total") or 0)
+            offset += TRIVIAS_MAX_LIMIT
+            if not items or offset >= total:
+                break
+    return rows
+
+
 # ---------------------------------------------------------------- record
-def build_record(client, args, skip: set, kp_id: int) -> dict:
+def build_record(client, args, skip: set, kp_id: int, *,
+                 gql_session=None, facts_source: str = "graphql") -> dict:
     res = fetch_film(client, args, skip, kp_id)
     record = {
         "kp_id": kp_id,
@@ -2133,6 +2212,10 @@ def build_record(client, args, skip: set, kp_id: int) -> dict:
     record["episodes"] = res.get("episodes") or []
     record["similar"] = res.get("similar") or []
     record["facts"] = res.get("facts")
+    if facts_source == "graphql" and gql_session is not None:
+        gql_facts = fetch_trivias(kp_id, session=gql_session)
+        if gql_facts:
+            record["facts"] = gql_facts
     record["images"] = res.get("images") or []
     return record
 
@@ -2186,8 +2269,16 @@ class ShardWriter:
 # ---------------------------------------------------------------- run
 def run(ids: list[int], sections: set, out: Path, *,
         max_rps: float, burst: int, parallel: int, retries: int,
-        resume: bool, shard_lines: int, verbose: bool) -> int:
+        resume: bool, shard_lines: int, verbose: bool,
+        facts_source: str = "graphql") -> int:
     skip = set(ALL_SECTIONS) - sections
+    gql_session = None
+    if "facts" in sections and facts_source == "graphql":
+        skip.add("facts")  # HTML-факты пусты: берём через GraphQL
+        gql_session = requests.Session()
+        gql_session.headers.update(TRIVIAS_HEADERS)
+    elif facts_source == "none":
+        skip.add("facts")
     args = argparse.Namespace(
         verbose=verbose, parallel=max(1, parallel), stills_limit=10,
         no_raw=True, no_skip=False, with_episode_synopsis=False,
@@ -2207,7 +2298,9 @@ def run(ids: list[int], sections: set, out: Path, *,
         if kp_id in done:
             continue
         try:
-            rec = _sanitize(build_record(client, args, skip, kp_id))
+            rec = _sanitize(build_record(client, args, skip, kp_id,
+                                         gql_session=gql_session,
+                                         facts_source=facts_source))
         except Exception as e:  # noqa: BLE001
             rec = {"kp_id": kp_id, "error": f"{type(e).__name__}: {e}", "fetched_at": utc_now()}
         writer.write(rec)
@@ -2306,6 +2399,8 @@ def main(argv=None) -> int:
     p.add_argument("--parallel", type=int, default=8)
     p.add_argument("--retries", type=int, default=3)
     p.add_argument("--resume", action="store_true")
+    p.add_argument("--facts-source", choices=["graphql", "html", "none"],
+                   default="graphql", help="откуда факты (по умолчанию graphql)")
     p.add_argument("--verbose", "-v", action="store_true")
     args = p.parse_args(argv)
 
@@ -2328,7 +2423,8 @@ def main(argv=None) -> int:
 
     return run(ids, sections, Path(args.out), max_rps=args.max_rps, burst=args.burst,
                parallel=args.parallel, retries=args.retries, resume=args.resume,
-               shard_lines=args.shard_lines, verbose=args.verbose)
+               shard_lines=args.shard_lines, verbose=args.verbose,
+               facts_source=args.facts_source)
 
 
 if __name__ == "__main__":

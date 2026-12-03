@@ -17,7 +17,7 @@
 | `seasons` / `episodes` | сезоны и серии |
 | `similar` | похожие и «связанные» (сиквелы/приквелы/ремейки) |
 | `images` | постер, фон, кадры |
-| `facts` | факты и киноляпы — ⚠️ недоступны живьём (см. «Ограничения») |
+| `facts` | факты и киноляпы (GraphQL сайта, без API) |
 
 ## Установка
 
@@ -48,7 +48,7 @@ python kinopoisk_dump.py --ids-file ids.txt --sections staff -o out.jsonl --shar
 ```
 
 Флаги: `--sections all|none|staff,seasons,...`, `--shard-lines N`, `--max-rps`,
-`--parallel`, `--resume`, `--verbose`.
+`--parallel`, `--resume`, `--verbose`, `--facts-source graphql|html|none`.
 
 ## Формат JSONL
 
@@ -112,11 +112,18 @@ license.md
 example_dump/       # примеры: sample_100, tables, schema.sql, full/
 ```
 
+## Факты (GraphQL)
+
+Факты и киноляпы не приходят в HTML — сайт догружает их запросом `FilmTrivias` к
+`graphql.kinopoisk.ru`. Парсер отправляет **тот же запрос, что и сайт** (с
+заголовками `service-id: 25`, `x-preferred-language: ru`), пагинирует по 30 и
+чистит HTML из текста. API не нужен. Отключить/переключить:
+`--facts-source none|html|graphql`.
+
 ## Ограничения
 
-- **Факты (`facts`)** и **студии (`studios`)** Кинопоиск теперь отдаёт только
-  клиентским GraphQL-запросом (`FilmTrivias`), а сервер принимает лишь запросы из
-  своего allowlist. В свежем парсинге их нет; в полном дампе БД они сохранены.
+- **Студии (`studios`)** пока не собираются: подстраница отдаёт SPA-оболочку, а
+  отдельного разрешённого GraphQL-запроса нет. В полном дампе БД они есть.
 - Возможны капча/бот-защита: скрипт делает прогрев сессии и уважает `--max-rps`.
 - Неофициальный парсер; структура сайта может меняться.
 
