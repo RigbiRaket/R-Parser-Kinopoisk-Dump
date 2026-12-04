@@ -56,11 +56,19 @@ QFrame#card { background: #ffffff; border: 1px solid #dde3ec; border-radius: 12p
 QFrame#topbar { background: #ffffff; border-bottom: 1px solid #dde3ec; }
 QFrame#actionbar { background: #ffffff; border: 1px solid #dde3ec; border-radius: 12px; }
 QLineEdit, QComboBox {
-    background: #f3f6fb; border: 1px solid #dde3ec; border-radius: 8px;
+    border: 1px solid #dde3ec; border-radius: 8px;
     padding: 4px 8px; min-height: 24px;
 }
-QLineEdit:focus, QComboBox:focus { border: 1px solid #2563eb; background: #ffffff; }
-QComboBox::drop-down { border: none; width: 22px; }
+QLineEdit { background: #f3f6fb; }
+QComboBox { background: #ffffff; }
+QLineEdit:focus, QComboBox:focus { border: 1px solid #2563eb; }
+QComboBox:hover { border: 1px solid #b9c4d6; }
+QComboBox::down-arrow {
+    width: 10px; height: 10px;
+    image: none; border-left: 5px solid transparent;
+    border-right: 5px solid transparent; border-top: 6px solid #64748b;
+    margin-right: 8px;
+}
 QComboBox QAbstractItemView { border: 1px solid #dde3ec; background: #ffffff;
     selection-background-color: #e8f0fe; selection-color: #0f172a; outline: none; }
 QPushButton {
@@ -105,9 +113,10 @@ ERROR_ROWS_MAX = 120
 
 # Источник списка тайтлов (ключ, заголовок, подсказка).
 SOURCE_OPTIONS = [
-    ("range", "Диапазон ID (тесты и полный проход)",
-     "Укажите «от» и «до». Для теста, например, 1–100; для всего каталога — "
-     "большой диапазон. Ненайденные ID просто помечаются."),
+    ("first", "Первые N ID (для тестов)",
+     "Взять ID с 1 по N — удобно для пробных прогонов. Например, 100."),
+    ("range", "Диапазон ID",
+     "Свой диапазон «от»–«до». Для полного прохода укажите большой диапазон."),
     ("custom", "Свой список (вручную или файл)",
      "Перечислите kp_id через запятую или укажите файл (txt / JSONL)."),
     ("search", "Поиск по сайту",
@@ -284,6 +293,13 @@ class OptionCombo(QComboBox):
     def value(self) -> str:
         return self.currentData()
 
+    def wheelEvent(self, event):  # noqa: N802
+        # Крутя колесо над закрытым списком, не меняем значение случайно.
+        if self.hasFocus():
+            super().wheelEvent(event)
+        else:
+            event.ignore()
+
     def hint(self) -> str:
         value = self.currentData()
         for opt_value, _title, hint in self._options:
@@ -336,6 +352,8 @@ class ParserApp(QMainWindow):
         self.message_queue: queue.Queue = queue.Queue()
         self.active_rows: dict[int, int] = {}
         self.error_rows: list[int] = []
+        self.active_stages: dict[int, set] = {}
+        self.expected_stages: list[str] = []
         self.finished_count = 0
         self.error_count = 0
         self.total_count = 0
@@ -343,6 +361,7 @@ class ParserApp(QMainWindow):
         self.stop_event = threading.Event()
         self.started_at = 0.0
         self._last_counter = 0.0
+        self._log_lines: list[str] = []
 
         root = QWidget()
         root.setObjectName("root")
@@ -367,7 +386,7 @@ class ParserApp(QMainWindow):
         layout.addWidget(body, 1)
         layout.addWidget(self._build_actionbar())
 
-        self._set_source("range")
+        self._set_source("first")
         self._on_data_mode()
         self._on_gzip_change()
         self._on_impersonate_change()
@@ -542,6 +561,7 @@ class ParserApp(QMainWindow):
         self._clear_layout(layout)
         key = self.source_combo.value()
         builder = {
+            "first": self._source_first,
             "range": self._source_range,
             "custom": self._source_custom,
             "search": self._source_search,
@@ -552,6 +572,12 @@ class ParserApp(QMainWindow):
         }.get(key)
         if builder is not None:
             builder(layout)
+
+    def _source_first(self, layout):
+        self.first_count_entry = self._field(
+            layout, "Сколько первых ID", "Возьмёт ID от 1 до указанного числа.",
+            "", width=120)
+        self.first_count_entry.setPlaceholderText("напр. 100")
 
     def _source_range(self, layout):
         row = QHBoxLayout()
@@ -814,8 +840,9 @@ class ParserApp(QMainWindow):
         body_layout = QVBoxLayout(self.status_body)
         body_layout.setContentsMargins(0, 0, 0, 0)
         body_layout.setSpacing(6)
-        self.table = QTableWidget(0, 3)
-        self.table.setHorizontalHeaderLabels(["kp_id", "Название", "Стадия"])
+        self.table = QTableWidget(0, 4)
+        self.table.setHorizontalHeaderLabels(
+            ["kp_id", "Название", "Стадия", "Пройдено"])
         self.table.verticalHeader().setVisible(False)
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.table.setSelectionMode(QAbstractItemView.NoSelection)
@@ -823,8 +850,10 @@ class ParserApp(QMainWindow):
         header_view.setSectionResizeMode(0, QHeaderView.Fixed)
         header_view.setSectionResizeMode(1, QHeaderView.Stretch)
         header_view.setSectionResizeMode(2, QHeaderView.Fixed)
-        self.table.setColumnWidth(0, 110)
-        self.table.setColumnWidth(2, 300)
+        header_view.setSectionResizeMode(3, QHeaderView.Fixed)
+        self.table.setColumnWidth(0, 100)
+        self.table.setColumnWidth(2, 190)
+        self.table.setColumnWidth(3, 90)
         self.table.setMinimumHeight(150)
         body_layout.addWidget(self.table, 1)
         self.log_box = QPlainTextEdit()
@@ -896,6 +925,8 @@ class ParserApp(QMainWindow):
 
     def _collect_source_params(self) -> dict:
         key = self.source_combo.value()
+        if key == "first":
+            return {"mode": "first", "count": self.first_count_entry.text().strip()}
         if key == "range":
             start = self.range_from_entry.text().strip() or "1"
             end = self.range_to_entry.text().strip()
@@ -926,6 +957,10 @@ class ParserApp(QMainWindow):
 
     def _validate_source(self, params: dict) -> str | None:
         mode = params.get("mode")
+        if mode == "first":
+            count = str(params.get("count", "")).strip()
+            if not count.isdigit() or int(count) <= 0:
+                return "Укажите количество первых ID (например, 100)."
         if mode == "range":
             end = params.get("end", "").strip()
             if not end.isdigit():
@@ -995,6 +1030,8 @@ class ParserApp(QMainWindow):
 
     def _resolve_ids(self, params: dict, client) -> object:
         mode = params.get("mode")
+        if mode == "first":
+            return range(1, int(params["count"]) + 1)
         if mode == "range":
             return range(int(params["start"] or "1"), int(params["end"]) + 1)
         if mode == "manual":
@@ -1049,6 +1086,8 @@ class ParserApp(QMainWindow):
         self.stop_event.clear()
         self.active_rows.clear()
         self.error_rows.clear()
+        self.active_stages.clear()
+        self.expected_stages = self._expected_stages(sections, ids_only)
         self.table.setRowCount(0)
         self.finished_count = self.error_count = self.total_count = 0
         self.started_at = time.monotonic()
@@ -1126,12 +1165,26 @@ class ParserApp(QMainWindow):
         except queue.Empty:
             pass
         if logs:
-            self.log_box.moveCursor(QTextCursor.End)
-            self.log_box.insertPlainText("".join(logs))
+            self._append_log("".join(logs))
         now = time.monotonic()
         if self.is_running and now - self._last_counter > 0.15:
             self._last_counter = now
             self._refresh_counter()
+
+    @staticmethod
+    def _expected_stages(sections: set, ids_only: bool) -> list[str]:
+        """Ожидаемая последовательность стадий — для счётчика «пройдено»."""
+        if ids_only:
+            return []
+        order = ["карточка"]
+        for key, name in (("facts", "факты"), ("awards", "награды"),
+                          ("reviews", "рецензии"),
+                          ("keywords", "ключевые слова"), ("videos", "видео"),
+                          ("gallery", "галерея"), ("persons", "персоны"),
+                          ("watch", "где смотреть")):
+            if key in sections:
+                order.append(name)
+        return order
 
     def _on_status(self, kp_id, stage, title):
         if stage == "готово":
@@ -1146,27 +1199,38 @@ class ParserApp(QMainWindow):
             item = QTableWidgetItem("ошибка")
             item.setForeground(QColor(DANGER))
             self.table.setItem(row, 2, item)
+            self.table.setItem(row, 3, QTableWidgetItem(""))
             self.error_rows.append(row)
             if len(self.error_rows) > ERROR_ROWS_MAX:
                 self._remove_row(self.error_rows.pop(0))
             self.error_count += 1
-        else:
-            if kp_id not in self.active_rows:
-                row = self.table.rowCount()
-                self.table.insertRow(row)
-                self.table.setItem(row, 0, QTableWidgetItem(str(kp_id)))
-                self.table.setItem(row, 1, QTableWidgetItem(title or "—"))
-                self.table.setItem(row, 2, QTableWidgetItem(stage))
-                self.active_rows[kp_id] = row
-                self.table.scrollToBottom()
-            else:
-                row = self.active_rows[kp_id]
-                if title:
-                    self.table.item(row, 1).setText(title)
-                self.table.item(row, 2).setText(stage)
+            return
+        if kp_id not in self.active_rows:
+            row = self.table.rowCount()
+            self.table.insertRow(row)
+            self.table.setItem(row, 0, QTableWidgetItem(str(kp_id)))
+            self.table.setItem(row, 1, QTableWidgetItem(title or "—"))
+            self.table.setItem(row, 2, QTableWidgetItem(stage))
+            self.table.setItem(row, 3, QTableWidgetItem(""))
+            self.active_rows[kp_id] = row
+            self.table.scrollToBottom()
+        row = self.active_rows[kp_id]
+        if title:
+            self.table.item(row, 1).setText(title)
+        self.table.item(row, 2).setText(stage)
+        stages = self.active_stages.setdefault(kp_id, set())
+        if stage != "старт":
+            stages.add(stage)
+        total = len(self.expected_stages)
+        if total:
+            progress = self.table.item(row, 3)
+            progress.setText(f"{len(stages)}/{total}")
+            progress.setForeground(
+                QColor(OK) if len(stages) >= total else QColor("#64748b"))
 
     def _remove_active(self, kp_id):
         row = self.active_rows.pop(kp_id, None)
+        self.active_stages.pop(kp_id, None)
         if row is not None:
             self._remove_row(row)
 
@@ -1176,6 +1240,18 @@ class ParserApp(QMainWindow):
             if self.active_rows[key] > row:
                 self.active_rows[key] -= 1
         self.error_rows[:] = [r - 1 if r > row else r for r in self.error_rows]
+
+    def _append_log(self, text: str):
+        for raw in text.split("\n"):
+            line = raw.rstrip()
+            if line.strip():
+                self._log_lines.append(line)
+        if len(self._log_lines) > LOG_MAX_LINES:
+            self._log_lines = self._log_lines[-LOG_MAX_LINES:]
+        self.log_box.setPlainText("\n".join(self._log_lines))
+        self.log_box.moveCursor(QTextCursor.End)
+        self.log_box.verticalScrollBar().setValue(
+            self.log_box.verticalScrollBar().maximum())
 
     def _refresh_counter(self):
         if not self.total_count:
