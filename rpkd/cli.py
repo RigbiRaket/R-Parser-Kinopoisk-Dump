@@ -26,7 +26,8 @@ def run(ids: list[int], sections: set, out: Path, *,
         status: bool | None = None, on_status=None,
         overwrite: bool = False, ids_only: bool = False,
         transform=None, stop_after: int = 0, skip_not_found: bool = False,
-        continue_from_last: bool = False, ordered: bool = False) -> int:
+        continue_from_last: bool = False, ordered: bool = False,
+        should_stop=None) -> int:
     skip = set(ALL_SECTIONS) - sections
     need_gql = False
     if "facts" in sections and facts_source == "graphql":
@@ -88,7 +89,7 @@ def run(ids: list[int], sections: set, out: Path, *,
     if start_after:
         print(f"продолжаю после ID {start_after}")
 
-    workers = 1 if ordered else max(1, int(parallel))
+    workers = max(1, int(parallel))
     if stop_after and stop_after > 0:
         todo = stop_after
     else:
@@ -120,15 +121,19 @@ def run(ids: list[int], sections: set, out: Path, *,
     done_count = 0
     counters_lock = threading.Lock()
 
-    def worker(kp_id: int) -> bool:
-        nonlocal ok, done_count
-        if kp_id in done or kp_id <= start_after:
-            return False
-        status_local.kp = kp_id
-        if board_enabled:
-            board.begin(kp_id)
-        elif on_status is not None:
+    def _start_status(kp_id):
+        if on_status is not None:
             on_status(kp_id, "старт", None)
+
+    def _finish_status(kp_id, stage, title):
+        if board_enabled:
+            board.finish(ok=(stage != "ошибка"))
+        elif on_status is not None:
+            on_status(kp_id, stage, title)
+
+    def make_record(kp_id: int):
+        """Собирает запись (без записи на диск): (rec, err, not_found)."""
+        status_local.kp = kp_id
         err = False
         not_found = False
         try:
@@ -145,11 +150,12 @@ def run(ids: list[int], sections: set, out: Path, *,
             err = True
             rec = {"kp_id": kp_id, "error": f"{type(e).__name__}: {e}",
                    "fetched_at": utc_now()}
+        return rec, err, not_found
+
+    def commit(kp_id: int, rec: dict, err: bool, not_found: bool) -> bool:
+        nonlocal ok, done_count
         if skip_not_found and not_found:
-            if board_enabled:
-                board.finish(ok=True)
-            elif on_status is not None:
-                on_status(kp_id, "пропуск", None)
+            _finish_status(kp_id, "пропуск", None)
             return False
         with counters_lock:
             if stop_after and ok >= stop_after:
@@ -165,32 +171,83 @@ def run(ids: list[int], sections: set, out: Path, *,
                     with done_path.open("a", encoding="utf-8") as f:
                         f.write(f"{kp_id}\n")
         if capped:
-            if board_enabled:
-                board.finish(ok=True)
-            elif on_status is not None:
-                on_status(kp_id, "пропуск", None)
+            _finish_status(kp_id, "пропуск", None)
             return False
-        if board_enabled:
-            board.finish(ok=not err)
-        elif on_status is not None:
-            if err:
-                on_status(kp_id, "ошибка", None)
-            else:
-                on_status(kp_id, "готово",
-                          (rec.get("film") or {}).get("title_ru"))
-        elif verbose or n % 10 == 0:
+        _finish_status(kp_id, "ошибка" if err else "готово",
+                       (rec.get("film") or {}).get("title_ru"))
+        if (not board_enabled and on_status is None
+                and (verbose or n % 10 == 0)):
             title = (rec.get("film") or {}).get("title_ru") or "-"
             print(f"[{n}/{total}] {kp_id}  {title}  (+{n})", flush=True)
         return not err
 
+    def worker(kp_id: int) -> bool:
+        if kp_id in done or kp_id <= start_after:
+            return False
+        if should_stop is not None and should_stop():
+            return False
+        if board_enabled:
+            board.begin(kp_id)
+        else:
+            _start_status(kp_id)
+        rec, err, not_found = make_record(kp_id)
+        return commit(kp_id, rec, err, not_found)
+
+    def scan_ordered():
+        """Параллельно, но запись идёт в порядке возрастания kp_id."""
+        import collections
+        iterator = iter(ids)
+        order: "collections.deque[int]" = collections.deque()
+        pending: dict = {}
+        window = max(2, workers * 2)
+        stop_now = should_stop if should_stop is not None else (lambda: False)
+        with ThreadPoolExecutor(max_workers=workers) as ex:
+
+            def submit_more():
+                while len(pending) < window:
+                    try:
+                        kp = next(iterator)
+                    except StopIteration:
+                        return
+                    if kp in done or kp <= start_after:
+                        continue
+                    if board_enabled:
+                        board.begin(kp)
+                    else:
+                        _start_status(kp)
+                    pending[kp] = ex.submit(make_record, kp)
+                    order.append(kp)
+
+            submit_more()
+            while order:
+                if stop_now():
+                    break
+                kp = order.popleft()
+                future = pending.pop(kp)
+                try:
+                    rec, err, not_found = future.result()
+                except Exception:  # noqa: BLE001
+                    rec, err, not_found = (
+                        {"kp_id": kp, "error": "worker failed",
+                         "fetched_at": utc_now()}, True, False)
+                commit(kp, rec, err, not_found)
+                if stop_after and ok >= stop_after:
+                    break
+                submit_more()
+            for future in pending.values():
+                future.cancel()
+
     def run_bounded():
         """Параллельный обход с остановкой после `stop_after` записей."""
         iterator = iter(ids)
+        stop_now = should_stop if should_stop is not None else (lambda: False)
         with ThreadPoolExecutor(max_workers=workers) as ex:
             futures: dict = {}
 
             def fill():
                 while len(futures) < workers:
+                    if stop_now():
+                        return
                     try:
                         kp = next(iterator)
                     except StopIteration:
@@ -201,6 +258,8 @@ def run(ids: list[int], sections: set, out: Path, *,
 
             fill()
             while futures:
+                if stop_now():
+                    break
                 finished, _ = wait(list(futures), return_when=FIRST_COMPLETED)
                 for fut in finished:
                     futures.pop(fut, None)
@@ -208,22 +267,58 @@ def run(ids: list[int], sections: set, out: Path, *,
                         fut.result()
                     except Exception:  # noqa: BLE001
                         pass
-                if ok >= stop_after:
+                if stop_after and ok >= stop_after:
                     break
                 fill()
             for fut in futures:
                 fut.cancel()
 
-    if workers == 1:
+    def run_unordered():
+        """Обычный параллельный обход с быстрой реакцией на «Стоп»."""
+        iterator = iter(ids)
+        stop_now = should_stop if should_stop is not None else (lambda: False)
+        with ThreadPoolExecutor(max_workers=workers) as ex:
+            futures: set = set()
+
+            def fill():
+                while len(futures) < max(2, workers * 2):
+                    if stop_now():
+                        return
+                    try:
+                        kp = next(iterator)
+                    except StopIteration:
+                        return
+                    if kp in done or kp <= start_after:
+                        continue
+                    futures.add(ex.submit(worker, kp))
+
+            fill()
+            while futures:
+                if stop_now():
+                    break
+                finished, futures = wait(futures, return_when=FIRST_COMPLETED)
+                for fut in finished:
+                    try:
+                        fut.result()
+                    except Exception:  # noqa: BLE001
+                        pass
+                fill()
+            for fut in futures:
+                fut.cancel()
+
+    if ordered:
+        scan_ordered()
+    elif workers == 1:
         for kp_id in ids:
+            if should_stop is not None and should_stop():
+                break
             if stop_after and ok >= stop_after:
                 break
             worker(kp_id)
     elif stop_after and stop_after > 0:
         run_bounded()
     else:
-        with ThreadPoolExecutor(max_workers=workers) as ex:
-            list(ex.map(worker, ids))
+        run_unordered()
 
     if board_enabled:
         board.close()

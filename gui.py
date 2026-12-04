@@ -370,6 +370,7 @@ class ParserApp(QMainWindow):
         self.started_at = 0.0
         self._last_counter = 0.0
         self._log_lines: list[str] = []
+        self._run_token = 0
 
         root = QWidget()
         root.setObjectName("root")
@@ -830,20 +831,26 @@ class ParserApp(QMainWindow):
     def _build_status(self) -> QWidget:
         card = QFrame()
         card.setObjectName("card")
+        self.status_card = card
         outer = QVBoxLayout(card)
         outer.setContentsMargins(16, 8, 16, 12)
         outer.setSpacing(6)
         header = QHBoxLayout()
+        header.setContentsMargins(0, 0, 0, 0)
         title = QLabel("Статус тайтлов")
         title.setObjectName("cardtitle")
         header.addWidget(title)
         header.addStretch(1)
         self.status_subtitle = QLabel("")
         self.status_subtitle.setObjectName("sub")
+        self.status_subtitle.setMinimumWidth(90)
+        self.status_subtitle.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         header.addWidget(self.status_subtitle)
         self.status_toggle = QToolButton()
         self.status_toggle.setText("▾")
-        self.status_toggle.setStyleSheet("QToolButton{border:none;padding:2px 8px;}")
+        self.status_toggle.setFixedSize(28, 26)
+        self.status_toggle.setStyleSheet(
+            "QToolButton{border:none;font-size:16px;padding:0;}")
         self.status_toggle.clicked.connect(self._toggle_status)
         header.addWidget(self.status_toggle)
         outer.addLayout(header)
@@ -854,7 +861,7 @@ class ParserApp(QMainWindow):
         body_layout.setSpacing(6)
         self.table = QTableWidget(0, 4)
         self.table.setHorizontalHeaderLabels(
-            ["kp_id", "Название", "Стадия", "Пройдено"])
+            ["kp_id", "Название", "Стадия", "Этапы"])
         self.table.verticalHeader().setVisible(False)
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.table.setSelectionMode(QAbstractItemView.NoSelection)
@@ -880,6 +887,12 @@ class ParserApp(QMainWindow):
         visible = not self.status_body.isVisible()
         self.status_body.setVisible(visible)
         self.status_toggle.setText("▾" if visible else "▸")
+        # Свёрнутый статус оставляет только тонкую строку заголовка.
+        height = max(200, self.splitter.height())
+        if visible:
+            self.splitter.setSizes([max(200, height - 280), 280])
+        else:
+            self.splitter.setSizes([max(200, height - 48), 48])
 
     # ------------------------------------------------------ нижняя панель
     def _build_actionbar(self) -> QWidget:
@@ -1103,6 +1116,7 @@ class ParserApp(QMainWindow):
 
         self.is_running = True
         self.stop_event.clear()
+        self._run_token += 1
         self.active_rows.clear()
         self.error_rows.clear()
         self.active_stages.clear()
@@ -1116,10 +1130,11 @@ class ParserApp(QMainWindow):
         self.progress.setValue(0)
         self.counter_label.setText("получаю список тайтлов…")
         self.status_subtitle.setText("работа…")
-        threading.Thread(target=self._run_bg, args=(settings, source_params),
+        threading.Thread(target=self._run_bg,
+                         args=(settings, source_params, self._run_token),
                          daemon=True).start()
 
-    def _run_bg(self, settings: dict, source_params: dict):
+    def _run_bg(self, settings: dict, source_params: dict, token: int):
         original_stdout = sys.stdout
         sys.stdout = _StreamToQueue(self.message_queue)
         try:
@@ -1135,7 +1150,7 @@ class ParserApp(QMainWindow):
                 self.message_queue.put(("log", "Список тайтлов пуст\n"))
                 return
             self.message_queue.put(
-                ("total", settings.get("stop_after") or len(ids)))
+                ("total", token, settings.get("stop_after") or len(ids)))
             run(ids, settings["sections"], settings["out"],
                 max_rps=settings["max_rps"], burst=settings["burst"],
                 parallel=settings["parallel"], retries=settings["retries"],
@@ -1157,14 +1172,15 @@ class ParserApp(QMainWindow):
                 skip_not_found=settings.get("skip_not_found", False),
                 continue_from_last=settings.get("continue_from_last", False),
                 ordered=settings.get("ordered", False),
+                should_stop=lambda: self.stop_event.is_set(),
                 on_status=lambda kp, stage, title: self.message_queue.put(
-                    ("status", (kp, stage, title))))
+                    ("status", token, kp, stage, title)))
         except Exception:  # noqa: BLE001
             import traceback
             self.message_queue.put(("log", "Ошибка: " + traceback.format_exc() + "\n"))
         finally:
             sys.stdout = original_stdout
-            self.message_queue.put(("finish", None))
+            self.message_queue.put(("finish", token))
 
     def _stop_run(self):
         self.stop_event.set()
@@ -1175,17 +1191,23 @@ class ParserApp(QMainWindow):
         logs: list[str] = []
         try:
             while True:
-                kind, payload = self.message_queue.get_nowait()
+                message = self.message_queue.get_nowait()
+                kind = message[0]
                 if kind == "status":
-                    self._on_status(*payload)
+                    _, token, kp, stage, title = message
+                    if token == self._run_token and self.is_running:
+                        self._on_status(kp, stage, title)
                 elif kind == "total":
-                    self.total_count = payload
-                    self.progress.setRange(0, payload)
-                    self.progress.setValue(0)
+                    _, token, value = message
+                    if token == self._run_token:
+                        self.total_count = value
+                        self.progress.setRange(0, value)
+                        self.progress.setValue(0)
                 elif kind == "log":
-                    logs.append(payload)
+                    logs.append(message[1])
                 elif kind == "finish":
-                    self._finish()
+                    if message[1] == self._run_token:
+                        self._finish()
         except queue.Empty:
             pass
         if logs:
@@ -1217,6 +1239,7 @@ class ParserApp(QMainWindow):
         if stage == "готово":
             self._remove_active(kp_id)
             self.finished_count += 1
+            return
         elif stage == "ошибка":
             self._remove_active(kp_id)
             row = self.table.rowCount()
@@ -1295,6 +1318,8 @@ class ParserApp(QMainWindow):
 
     def _finish(self):
         self.is_running = False
+        for kp_id in list(self.active_rows):
+            self._remove_active(kp_id)
         self.start_button.setEnabled(True)
         self.stop_button.setEnabled(False)
         self.status_subtitle.setText("")
