@@ -1,9 +1,10 @@
 # R-Parser-Kinopoisk-Dump
 
-Парсер каталога **Кинопоиска** (HTML/Apollo, без официального API) с
-терминальным меню и выгрузкой **сразу в JSONL**. Код разбит по модулям в пакете
-`rpkd/`, точка входа — `kinopoisk_dump.py`. SQLite для результата не
-используется — только как необязательный источник ID.
+Парсер каталога **Кинопоиска** (HTML/Apollo, без официального API) с **GUI**
+(Qt/PySide6) и терминальным мастером. Пишет **JSONL**, а `export.py` раскладывает
+его в SQLite/CSV/Excel/JSON/Parquet. Код — в пакете `rpkd/`, точки входа:
+`gui.py` (GUI) и `kinopoisk_dump.py` (терминал). SQLite используется как
+необязательный источник ID и как один из форматов экспорта.
 
 > **Лицензия:** PolyForm Noncommercial 1.0.0 — см. [`license.md`](license.md).
 
@@ -141,7 +142,7 @@ python kinopoisk_dump.py --merge dump.jsonl -o dump_ext.jsonl
 `--adaptive`/`--no-adaptive` (AIMD), `--gql-rps N` (лимит GraphQL, 0 — выкл),
 `--transport curl|requests` (curl — HTTP/2 + имперсонация, по умолчанию),
 `--impersonate chrome`, `--parallel`, `--resume`/`--overwrite` (по умолчанию продолжает существующий файл; `--overwrite` — стереть и начать заново), `--verbose`,
-`--status/--no-status` (живое табло),
+`--gui` (графический интерфейс), `--status/--no-status` (живое табло),
 `--person-cache PATH`, `--person-cache-ttl N`, `--person-cache-enabled/--no-person-cache`,
 `--facts-source graphql|html|none`, `--reviews-limit N` (0 — не собирать),
 `--gallery-pages N` (0 — все страницы каждого типа),
@@ -305,37 +306,34 @@ python -m PyInstaller --noconfirm --clean --onefile --windowed \
 }
 ```
 
-## Пример данных (`example_dump/`)
+## Примеры и релизы
 
-| Путь | Что это |
+В репозитории лежит маленький пример **`example_dump/sample_10.jsonl`** (10
+записей) — чтобы быстро посмотреть формат.
+
+Крупные примеры и собранная программа — в GitHub Release
+[`dump-2026-12-04`](https://github.com/RigbiRaket/R-Parser-Kinopoisk-Dump/releases/tag/dump-2026-12-04):
+
+| Ассет | Что это |
 |---|---|
-| `example_dump/sample_100/kinopoisk_sample.jsonl` | 100 первых тайтлов каталога (kp_id 298–398), полный проход парсером |
-| `example_dump/tables/*.jsonl` | по 50 строк **только тех 7 таблиц**, которые заполняет парсер Кинопоиска |
-| `example_dump/schema.sql` | схема «возможной БД»: 7 таблиц + FTS-индекс, без внешних/служебных таблиц |
-| `example_dump/full/` | манифест и ссылка на полный дамп (Release) |
+| `RParser-Kinopoisk-Dump.exe` | программа для Windows x64 (GUI) |
+| `first1000.jsonl.gz` | пример дампа: первая 1000 существующих тайтлов (1001 запись) |
+| `export.sqlite3` | тот же дамп в SQLite (16 таблиц, `kp_films = 1001`) |
+| `export.json.gz` | JSON-массив (gzip) |
+| `export_csv.tar.gz` | папка CSV (14 файлов) в архиве |
+| `export.xlsx` | Excel, 14 листов |
+| `sample_10.jsonl` | 10 записей |
 
-**Дата примера:** 2026-12-03.
-**Итог sample_100:** 100/100 валидных JSON, 0 ошибок; карточка/люди/постеры/
-**факты**/**студии** 100, трейлер 98, связи 62, сборы 99.
+Файлы >100 МБ не хранятся в git — только в Releases. Пересобрать форматы из JSONL:
 
-### Что НЕ производит этот парсер
+```bash
+python export.py --input first1000.jsonl --format sqlite -o export.sqlite3
+python export.py --input first1000.jsonl --format xlsx   -o export.xlsx
+python export.py --input first1000.jsonl --format csv    -o export_csv
+```
 
-- `anime_relations` — заполняется **Shikimori** (`shikimori_relations_fill.py`), не Кинопоиском.
-- `external_ids`, `id_sources`, `external_id_conflicts`, `ext_*` — в 7 таблицах их нет;
-  для IMDb/TMDB есть отдельный режим `--external-ids` (Wikidata), который пишет
-  JSONL или дописывает `external_ids` в дамп через `--merge`.
-- `hidden_titles`, `hide_rules` — ручные скрытия.
-- `source_pages`, `sync_state`, `import_errors` — служебные журналы обхода.
-
-Поэтому в `schema.sql` и `example_dump/tables/` их нет.
-
-### Полный дамп (в Release)
-
-Полный дамп **только тех 7 таблиц, которые производит парсер** (18 157 057 строк,
-~693 МБ в `.jsonl.gz`) — в GitHub Release:
-https://github.com/RigbiRaket/R-Parser-Kinopoisk-Dump/releases/tag/dump-2026-12-03
-Там же `manifest.json` (счётчики, размеры, sha256) и `schema.sql`.
-Внешние/служебные таблицы в дамп не входят. В репозиторий он не коммитится.
+> Старый релиз `dump-2026-12-03` относился к раннему формату «7 таблиц»; сейчас
+> парсер пишет полный JSONL, а `export.py` раскладывает его в 16 таблиц.
 
 ## Структура
 
@@ -353,9 +351,10 @@ rpkd/               # код парсера, разбит по модулям:
   tui.py            #   терминальное меню-мастер
   ui.py             #   терминальное табло статуса
 export.py           # конвертер JSONL → sqlite/sql/csv/xlsx/json/parquet
+assets/             # логотип программы (icon.png / icon.ico)
 requirements.txt
 license.md
-example_dump/       # примеры: sample_100, tables, schema.sql, full/
+example_dump/sample_10.jsonl  # маленький пример (крупные — в Releases)
 ```
 
 ## Факты (GraphQL)
@@ -452,10 +451,27 @@ example_dump/       # примеры: sample_100, tables, schema.sql, full/
 и `tickets_purchasable`. Пример: «Терминатор 2» — Okko, Иви; «Тайный город» —
 Иви, PREMIER; «Зелёная миля» — КИОН. Если сервисов нет, `services` пустой.
 
+## Статус
+
+Функционально парсер готов: GUI и CLI, все разделы карточки, экспорт в
+SQLite/CSV/Excel/JSON/Parquet, продолжение с места остановки и повтор ошибок,
+обход SSO-редиректа. Проверено на примере первой 1000 тайтлов (1001 запись,
+полный проход) и на экспортах всех форматов. **Полный каталог (~1,09 млн) целиком
+не прогонялся** — это длительная операция (см. «Ограничения»), запускать стоит
+поэтапно, благо сбор продолжаемый.
+
 ## Ограничения
 
-- Возможны капча/бот-защита: скрипт делает прогрев сессии и уважает `--max-rps`.
-- Неофициальный парсер; структура сайта может меняться.
+- **Полный каталог — это долго и объёмно.** ~1,09 млн тайтлов; на безопасной
+  скорости это недели/месяцы и десятки–сотни ГБ. Сбор можно прерывать и
+  продолжать: прогресс — в `<файл>.progress`, черновики — в
+  `<файл>.partial.jsonl`.
+- Капча/антибот возможны; SSO-редирект Яндекса обрабатывается (повтор по
+  `retpath`), но сайт может менять защиту. Помогает меньшая скорость (шаблон
+  «Безопасный»).
+- Неофициальный парсер: вёрстка/GraphQL сайта могут измениться.
+- `.exe` собран под Windows x64; на других ОС запускайте из Python.
+- `parquet` требует `pyarrow`; остальные форматы — без доп. зависимостей.
 
 ## Лицензия
 
