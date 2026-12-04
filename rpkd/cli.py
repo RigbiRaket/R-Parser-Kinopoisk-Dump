@@ -196,6 +196,12 @@ def run(ids: list[int], sections: set, out: Path, *,
                 if transform is not None:
                     rec = transform(rec)
         except StopRequested:
+            # Остановили пользователем — сохраним уже собранное, чтобы не терять.
+            if partial and len(partial) > 1:
+                with counters_lock:
+                    partial_fh.write(
+                        json.dumps(_sanitize(partial), ensure_ascii=False) + "\n")
+                    partial_fh.flush()
             raise
         except Exception as e:  # noqa: BLE001
             err = True
