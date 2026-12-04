@@ -70,7 +70,7 @@ python kinopoisk_dump.py --merge dump.jsonl -o dump_ext.jsonl
 ```
 
 Флаги: `--sections all|none|staff,seasons,images,facts,studios,awards,reviews,keywords,videos,gallery,persons,watch,...`,
-`--shard-lines N`, `--max-rps N` (потолок, по умолчанию 96), `--min-rps N`,
+`--shard-lines N`, `--gzip`, `--gzip-level 0-9`, `--max-rps N` (потолок, по умолчанию 96), `--min-rps N`,
 `--adaptive`/`--no-adaptive` (AIMD), `--gql-rps N` (лимит GraphQL, 0 — выкл),
 `--transport curl|requests` (curl — HTTP/2 + имперсонация, по умолчанию),
 `--impersonate chrome`, `--parallel`, `--resume`, `--verbose`,
@@ -154,6 +154,34 @@ python kinopoisk_dump.py --merge dump.jsonl -o dump_ext.jsonl
 
 Покрытие на тесте — **9 из 10** (IMDb); недостающие остаются `null`.
 
+## Сжатие
+
+Вывод можно сжимать: `--gzip` (`--gzip-level 0-9`, по умолчанию 6). Файлы —
+`*.jsonl.gz` (шарды тоже: `*.partNNN.jsonl.gz`). JSON-текст сжимается примерно
+в 8–10 раз; `--resume` работает и с gz.
+
+## Экспорт в другие форматы (`export.py`)
+
+Парсер пишет JSONL, а `export.py` превращает его в другие форматы (читает и
+`*.jsonl`, и `*.jsonl.gz`, и сразу все шарды по маске/папке):
+
+| Формат | Что получается |
+|---|---|
+| `sqlite` | нормализованная БД `.sqlite3` (16 таблиц: films, credits, seasons, episodes, similar, facts, images, awards, reviews, keywords, videos, gallery, persons, watch, audience, releases) |
+| `sql` | SQL-дамп `.sql` для SQLite/MySQL/PostgreSQL (без драйверов) |
+| `csv` | папка, по файлу на таблицу |
+| `xlsx` | Excel `.xlsx` (свой writer, без сторонних библиотек) |
+| `json` | JSON-массив |
+| `ndjson` | как есть |
+| `parquet` | если установлен `pyarrow` |
+
+```bash
+python export.py --input "dump/*.jsonl.gz" --format sqlite -o dump/kinopoisk.sqlite3
+python export.py --input dump/ --format csv -o dump/csv
+python export.py --input "dump/*.jsonl" --format xlsx -o dump/kinopoisk.xlsx --limit 100000
+python export.py            # интерактивное меню
+```
+
 ## Формат JSONL
 
 Одна строка = один тайтл:
@@ -226,7 +254,8 @@ https://github.com/RigbiRaket/R-Parser-Kinopoisk-Dump/releases/tag/dump-2026-12-
 ## Структура
 
 ```
-kinopoisk_dump.py   # парсер + терминальное меню + JSONL (один файл)
+kinopoisk_dump.py   # парсер + терминальное меню + JSONL/gz (один файл)
+export.py           # экспорт JSONL → sqlite/sql/csv/xlsx/json/parquet
 requirements.txt
 license.md
 example_dump/       # примеры: sample_100, tables, schema.sql, full/

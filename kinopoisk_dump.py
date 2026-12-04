@@ -677,7 +677,7 @@ class HtmlClient:
                 r = self._session().get(url, params=params,
                                         timeout=self.timeout,
                                         allow_redirects=True)
-            except requests.RequestException as e:
+            except Exception as e:  # requests.RequestException, curl_cffi и др.
                 last_err = e
                 self._reset_session()
                 if attempt >= self.retries:
@@ -3840,12 +3840,16 @@ class ShardWriter:
 
     При `append=True` (режим `--resume`) дописывает существующий вывод и
     продолжает нумерацию частей, не затирая уже собранное.
+    При `compress=True` пишет `*.jsonl.gz`.
     """
 
-    def __init__(self, base: Path, shard_lines: int = 0, append: bool = False):
+    def __init__(self, base: Path, shard_lines: int = 0, append: bool = False,
+                 compress: bool = False, compresslevel: int = 6):
         self.base = base
         self.shard_lines = shard_lines
         self.append = append
+        self.compress = compress
+        self.compresslevel = max(0, min(9, int(compresslevel)))
         self.count = 0
         self.part = 0
         self.part_count = 0
@@ -3855,21 +3859,36 @@ class ShardWriter:
 
     def _target(self, part: int) -> Path:
         if self.shard_lines and self.shard_lines > 0:
-            return self.base.with_suffix(f".part{part:03d}.jsonl")
-        return self.base if self.base.suffix == ".jsonl" \
-            else self.base.with_suffix(".jsonl")
+            name = f"{self.base.stem}.part{part:03d}.jsonl"
+        else:
+            name = (self.base.name if self.base.suffix == ".jsonl"
+                    else self.base.stem + ".jsonl")
+        if self.compress:
+            name += ".gz"
+        return self.base.parent / name
+
+    def _open_stream(self, path: Path, mode: str):
+        if self.compress:
+            return gzip.open(path, mode + "t", encoding="utf-8",
+                             newline="\n", compresslevel=self.compresslevel)
+        return path.open(mode, encoding="utf-8", newline="\n")
 
     @staticmethod
     def _lines(path: Path) -> int:
+        opener = gzip.open if path.suffix == ".gz" else open
         n = 0
-        with path.open("r", encoding="utf-8", errors="replace") as f:
+        with opener(path, "rt", encoding="utf-8", errors="replace") as f:
             for _ in f:
                 n += 1
         return n
 
+    def _glob_parts(self):
+        pattern = f"{self.base.stem}.part*.jsonl" + (".gz" if self.compress else "")
+        return sorted(self.base.parent.glob(pattern))
+
     def _init_open(self):
         if self.append and (self.shard_lines or 0) > 0:
-            parts = sorted(self.base.parent.glob(f"{self.base.stem}.part*.jsonl"))
+            parts = self._glob_parts()
             if parts:
                 last = parts[-1]
                 m = re.search(r"part(\d+)", last.name)
@@ -3881,22 +3900,22 @@ class ShardWriter:
                     self._open()
                 else:
                     self.part_count = n
-                    self.fh = last.open("a", encoding="utf-8", newline="\n")
+                    self.fh = self._open_stream(last, "a")
                     self.path = last
                 return
         path = self._target(self.part)
         path.parent.mkdir(parents=True, exist_ok=True)
         if self.append and path.exists():
             self.part_count = self._lines(path)
-            self.fh = path.open("a", encoding="utf-8", newline="\n")
+            self.fh = self._open_stream(path, "a")
         else:
-            self.fh = path.open("w", encoding="utf-8", newline="\n")
+            self.fh = self._open_stream(path, "w")
         self.path = path
 
     def _open(self):
         path = self._target(self.part)
         path.parent.mkdir(parents=True, exist_ok=True)
-        self.fh = path.open("w", encoding="utf-8", newline="\n")
+        self.fh = self._open_stream(path, "w")
         self.path = path
 
     def write(self, record: dict):
@@ -3920,17 +3939,24 @@ class ShardWriter:
                 self.fh = None
 
 
-def _collect_existing_ids(base: Path, shard_lines: int) -> set[int]:
+def _collect_existing_ids(base: Path, shard_lines: int,
+                          compress: bool = False) -> set[int]:
     """kp_id из уже записанных частей/файла — чтобы не дублировать при resume."""
     if shard_lines and shard_lines > 0:
-        paths = sorted(base.parent.glob(f"{base.stem}.part*.jsonl"))
+        pattern = f"{base.stem}.part*.jsonl" + (".gz" if compress else "")
+        paths = sorted(base.parent.glob(pattern))
     else:
-        p = base if base.suffix == ".jsonl" else base.with_suffix(".jsonl")
+        name = (base.name if base.suffix == ".jsonl"
+                else base.stem + ".jsonl")
+        if compress:
+            name += ".gz"
+        p = base.parent / name
         paths = [p] if p.exists() else []
     ids: set[int] = set()
     for path in paths:
+        opener = gzip.open if path.suffix == ".gz" else open
         try:
-            with path.open("r", encoding="utf-8", errors="replace") as f:
+            with opener(path, "rt", encoding="utf-8", errors="replace") as f:
                 for line in f:
                     line = line.strip()
                     if not line:
@@ -3962,7 +3988,8 @@ def run(ids: list[int], sections: set, out: Path, *,
         person_cache_ttl: float = 30.0,
         person_cache_enabled: bool = True,
         gql_rps: float = 0.0, transport: str = "curl",
-        impersonate: str = "chrome") -> int:
+        impersonate: str = "chrome",
+        compress: bool = False, compresslevel: int = 6) -> int:
     skip = set(ALL_SECTIONS) - sections
     need_gql = False
     if "facts" in sections and facts_source == "graphql":
@@ -4002,13 +4029,14 @@ def run(ids: list[int], sections: set, out: Path, *,
     done_path = out.with_suffix(out.suffix + ".done")
     done: set[int] = set()
     if resume:
-        done = _collect_existing_ids(out, shard_lines)
+        done = _collect_existing_ids(out, shard_lines, compress)
         if done_path.exists():
             done |= {int(x) for x in done_path.read_text(encoding="utf-8").split()
                      if x.strip().isdigit()}
         print(f"resume: уже собрано {len(done)}")
 
-    writer = ShardWriter(out, shard_lines, append=resume)
+    writer = ShardWriter(out, shard_lines, append=resume,
+                         compress=compress, compresslevel=compresslevel)
     started = time.monotonic()
     total = len(ids)
     ok = 0
@@ -4155,6 +4183,10 @@ def main(argv=None) -> int:
                    help="all | none | список через запятую из " + ",".join(ALL_SECTIONS))
     p.add_argument("--out", "-o", default="out.jsonl")
     p.add_argument("--shard-lines", type=int, default=0, help="строк в части (0 — не резать)")
+    p.add_argument("--gzip", action="store_true",
+                   help="сжимать вывод (*.jsonl.gz)")
+    p.add_argument("--gzip-level", type=int, default=6,
+                   help="уровень сжатия gzip 0-9 (по умолчанию 6)")
     p.add_argument("--max-rps", type=float, default=96.0,
                    help="потолок запросов/с (adaptive откатывает при 429/403)")
     p.add_argument("--min-rps", type=float, default=2.0,
@@ -4265,6 +4297,7 @@ def main(argv=None) -> int:
         person_cache_enabled=args.person_cache_enabled,
         gql_rps=args.gql_rps,
         transport=args.transport, impersonate=args.impersonate,
+        compress=args.gzip, compresslevel=args.gzip_level,
     )
 
     if args.dictionaries:
