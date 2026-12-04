@@ -30,7 +30,8 @@ try:
                                    QPlainTextEdit, QProgressBar, QPushButton,
                                    QRadioButton, QScrollArea, QSizePolicy,
                                    QSplitter, QTableWidget, QTableWidgetItem,
-                                   QToolButton, QVBoxLayout, QWidget)
+                                   QToolButton, QTreeWidget, QTreeWidgetItem,
+                                   QVBoxLayout, QWidget)
 except Exception as exc:  # noqa: BLE001
     raise SystemExit("Нужен пакет PySide6. Установите: pip install PySide6\n"
                      f"({exc})")
@@ -94,6 +95,12 @@ QScrollBar::add-line, QScrollBar::sub-line { height: 0; background: none; }
 QScrollBar::add-page, QScrollBar::sub-page { background: none; }
 QTableWidget { border: 1px solid #e3e8f0; border-radius: 8px; gridline-color: #eef2f8;
     selection-background-color: #e8f0fe; selection-color: #0f172a; }
+QTreeWidget { border: 1px solid #e3e8f0; border-radius: 8px; background: #ffffff;
+    selection-background-color: #e8f0fe; selection-color: #0f172a; }
+QTreeWidget::item { padding: 2px 4px; }
+QTreeView::branch { background: transparent; }
+QSplitter::handle { background: #cfd9ea; }
+QSplitter::handle:hover { background: #9fb0c9; }
 QHeaderView::section { background: #eef2f8; border: none; padding: 6px;
     color: #64748b; font-weight: 600; }
 QPlainTextEdit { background: #f7f9fc; border: 1px solid #e3e8f0;
@@ -103,6 +110,7 @@ QPlainTextEdit { background: #f7f9fc; border: 1px solid #e3e8f0;
 ACCENT = "#2563eb"
 OK = "#16a34a"
 DANGER = "#dc2626"
+MUTED = "#64748b"
 
 LABEL_W = 230
 LOG_MAX_LINES = 400
@@ -358,9 +366,11 @@ class ParserApp(QMainWindow):
         self.setMinimumSize(900, 620)
 
         self.message_queue: queue.Queue = queue.Queue()
-        self.active_rows: dict[int, int] = {}
-        self.error_rows: list[int] = []
-        self.active_stages: dict[int, set] = {}
+        self.active_items: dict[int, QTreeWidgetItem] = {}
+        self.stage_items: dict[int, dict] = {}
+        self.done_stages: dict[int, set] = {}
+        self.current_stage: dict[int, str | None] = {}
+        self.error_items: list = []
         self.expected_stages: list[str] = []
         self.finished_count = 0
         self.error_count = 0
@@ -388,6 +398,8 @@ class ParserApp(QMainWindow):
         body_layout.setSpacing(8)
 
         self.splitter = QSplitter(Qt.Vertical)
+        self.splitter.setHandleWidth(10)
+        self.splitter.setChildrenCollapsible(False)
         self.splitter.addWidget(self._build_settings())
         self.splitter.addWidget(self._build_status())
         self.splitter.setStretchFactor(0, 1)
@@ -859,22 +871,25 @@ class ParserApp(QMainWindow):
         body_layout = QVBoxLayout(self.status_body)
         body_layout.setContentsMargins(0, 0, 0, 0)
         body_layout.setSpacing(6)
-        self.table = QTableWidget(0, 4)
-        self.table.setHorizontalHeaderLabels(
-            ["kp_id", "Название", "Стадия", "Этапы"])
-        self.table.verticalHeader().setVisible(False)
-        self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
-        self.table.setSelectionMode(QAbstractItemView.NoSelection)
-        header_view = self.table.horizontalHeader()
+        self.tree = QTreeWidget()
+        self.tree.setColumnCount(4)
+        self.tree.setHeaderLabels(
+            ["kp_id", "Название / этапы", "Стадия", "Этапы"])
+        self.tree.setRootIsDecorated(True)
+        self.tree.setIndentation(16)
+        self.tree.setUniformRowHeights(True)
+        self.tree.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.tree.setSelectionMode(QAbstractItemView.NoSelection)
+        header_view = self.tree.header()
         header_view.setSectionResizeMode(0, QHeaderView.Fixed)
         header_view.setSectionResizeMode(1, QHeaderView.Stretch)
         header_view.setSectionResizeMode(2, QHeaderView.Fixed)
         header_view.setSectionResizeMode(3, QHeaderView.Fixed)
-        self.table.setColumnWidth(0, 100)
-        self.table.setColumnWidth(2, 190)
-        self.table.setColumnWidth(3, 90)
-        self.table.setMinimumHeight(110)
-        body_layout.addWidget(self.table, 1)
+        self.tree.setColumnWidth(0, 90)
+        self.tree.setColumnWidth(2, 170)
+        self.tree.setColumnWidth(3, 80)
+        self.tree.setMinimumHeight(110)
+        body_layout.addWidget(self.tree, 1)
         self.log_box = QPlainTextEdit()
         self.log_box.setReadOnly(True)
         self.log_box.setMaximumBlockCount(LOG_MAX_LINES)
@@ -1120,11 +1135,13 @@ class ParserApp(QMainWindow):
         self._stats_text = ""
         self._log_lines.clear()
         self.log_box.setPlainText("")
-        self.active_rows.clear()
-        self.error_rows.clear()
-        self.active_stages.clear()
+        self.active_items.clear()
+        self.stage_items.clear()
+        self.done_stages.clear()
+        self.current_stage.clear()
+        self.error_items.clear()
         self.expected_stages = self._expected_stages(sections, ids_only)
-        self.table.setRowCount(0)
+        self.tree.clear()
         self.finished_count = self.error_count = self.total_count = 0
         self.started_at = time.monotonic()
         self.start_button.setEnabled(False)
@@ -1244,64 +1261,92 @@ class ParserApp(QMainWindow):
                 order.append(name)
         return order
 
+    def _new_stage_items(self, kp_id, parent):
+        items = {}
+        for stage in self.expected_stages:
+            child = QTreeWidgetItem(["", f"· {stage}", "", ""])
+            child.setForeground(1, QColor(MUTED))
+            parent.addChild(child)
+            items[stage] = child
+        self.stage_items[kp_id] = items
+
+    def _update_stage_items(self, kp_id):
+        parent = self.active_items.get(kp_id)
+        items = self.stage_items.get(kp_id)
+        if parent is None or items is None:
+            return
+        done = self.done_stages.setdefault(kp_id, set())
+        current = self.current_stage.get(kp_id)
+        for stage, child in items.items():
+            if stage in done:
+                child.setText(1, f"✓ {stage}")
+                child.setForeground(1, QColor(OK))
+            elif stage == current:
+                child.setText(1, f"▶ {stage}")
+                child.setForeground(1, QColor(ACCENT))
+            else:
+                child.setText(1, f"· {stage}")
+                child.setForeground(1, QColor(MUTED))
+        count = len(done) + (1 if current and current not in done else 0)
+        total = len(self.expected_stages)
+        parent.setText(2, current or "старт")
+        parent.setText(3, f"{count}/{total}" if total else "—")
+        parent.setForeground(3, QColor(OK) if total and count >= total
+                             else QColor(MUTED))
+
     def _on_status(self, kp_id, stage, title):
-        if stage == "пропуск":
+        if stage in ("готово", "пропуск"):
             self._remove_active(kp_id)
+            if stage == "готово":
+                self.finished_count += 1
             return
-        if stage == "готово":
+        if stage == "ошибка":
             self._remove_active(kp_id)
-            self.finished_count += 1
-            return
-        elif stage == "ошибка":
-            self._remove_active(kp_id)
-            row = self.table.rowCount()
-            self.table.insertRow(row)
-            self.table.setItem(row, 0, QTableWidgetItem(str(kp_id)))
-            self.table.setItem(row, 1, QTableWidgetItem("—"))
-            item = QTableWidgetItem("ошибка")
-            item.setForeground(QColor(DANGER))
-            self.table.setItem(row, 2, item)
-            self.table.setItem(row, 3, QTableWidgetItem(""))
-            self.error_rows.append(row)
-            if len(self.error_rows) > ERROR_ROWS_MAX:
-                self._remove_row(self.error_rows.pop(0))
+            item = QTreeWidgetItem([str(kp_id), "—", "ошибка", ""])
+            item.setForeground(2, QColor(DANGER))
+            self.tree.addTopLevelItem(item)
+            self.error_items.append(item)
+            if len(self.error_items) > ERROR_ROWS_MAX:
+                old = self.error_items.pop(0)
+                index = self.tree.indexOfTopLevelItem(old)
+                if index >= 0:
+                    self.tree.takeTopLevelItem(index)
             self.error_count += 1
             return
-        if kp_id not in self.active_rows:
-            row = self.table.rowCount()
-            self.table.insertRow(row)
-            self.table.setItem(row, 0, QTableWidgetItem(str(kp_id)))
-            self.table.setItem(row, 1, QTableWidgetItem(title or "—"))
-            self.table.setItem(row, 2, QTableWidgetItem(stage))
-            self.table.setItem(row, 3, QTableWidgetItem(""))
-            self.active_rows[kp_id] = row
-            self.table.scrollToBottom()
-        row = self.active_rows[kp_id]
+        if kp_id not in self.active_items:
+            parent = QTreeWidgetItem([str(kp_id), title or "—", stage, ""])
+            self.tree.addTopLevelItem(parent)
+            self.active_items[kp_id] = parent
+            self.done_stages[kp_id] = set()
+            self.current_stage[kp_id] = None
+            self._new_stage_items(kp_id, parent)
+            self.tree.scrollToItem(parent)
+        parent = self.active_items[kp_id]
         if title:
-            self.table.item(row, 1).setText(title)
-        self.table.item(row, 2).setText(stage)
-        stages = self.active_stages.setdefault(kp_id, set())
-        if stage != "старт":
-            stages.add(stage)
-        total = len(self.expected_stages)
-        if total:
-            progress = self.table.item(row, 3)
-            progress.setText(f"{len(stages)}/{total}")
-            progress.setForeground(
-                QColor(OK) if len(stages) >= total else QColor("#64748b"))
+            parent.setText(1, title)
+        if stage == "старт":
+            self._update_stage_items(kp_id)
+            return
+        done = self.done_stages.setdefault(kp_id, set())
+        current = self.current_stage.get(kp_id)
+        if current and current != stage:
+            done.add(current)
+        self.current_stage[kp_id] = stage
+        if stage not in self.stage_items.get(kp_id, {}):
+            child = QTreeWidgetItem(["", f"· {stage}", "", ""])
+            parent.addChild(child)
+            self.stage_items.setdefault(kp_id, {})[stage] = child
+        self._update_stage_items(kp_id)
 
     def _remove_active(self, kp_id):
-        row = self.active_rows.pop(kp_id, None)
-        self.active_stages.pop(kp_id, None)
-        if row is not None:
-            self._remove_row(row)
-
-    def _remove_row(self, row: int):
-        self.table.removeRow(row)
-        for key in list(self.active_rows):
-            if self.active_rows[key] > row:
-                self.active_rows[key] -= 1
-        self.error_rows[:] = [r - 1 if r > row else r for r in self.error_rows]
+        item = self.active_items.pop(kp_id, None)
+        self.stage_items.pop(kp_id, None)
+        self.done_stages.pop(kp_id, None)
+        self.current_stage.pop(kp_id, None)
+        if item is not None:
+            index = self.tree.indexOfTopLevelItem(item)
+            if index >= 0:
+                self.tree.takeTopLevelItem(index)
 
     def _append_log(self, text: str):
         for raw in text.split("\n"):
@@ -1330,7 +1375,7 @@ class ParserApp(QMainWindow):
 
     def _finish(self):
         self.is_running = False
-        for kp_id in list(self.active_rows):
+        for kp_id in list(self.active_items):
             self._remove_active(kp_id)
         self.start_button.setEnabled(True)
         self.stop_button.setEnabled(False)
