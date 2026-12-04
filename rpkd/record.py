@@ -219,7 +219,19 @@ def save_raw(kp_id: int, bundle: dict) -> tuple[str, str]:
 # ============================================================
 #       СБОРКА BUNDLE
 # ============================================================
+def _status(args, stage: str, title: str | None = None) -> None:
+    """Сообщить стадию сбора (для живого табло), если оно включено."""
+    cb = getattr(args, "status", None)
+    if cb is None:
+        return
+    try:
+        cb(stage, title)
+    except TypeError:
+        cb(stage)
+
+
 def fetch_film(client: HtmlClient, args, skip: set[str], kp_id: int) -> dict:
+    _status(args, "карточка")
     main_html = client.get(FILM_PAGE.format(id=kp_id))
     if not main_html:
         # транзиентный 404/сбой на главной странице — пробуем ещё раз
@@ -678,6 +690,7 @@ def build_record(client, args, skip: set, kp_id: int, *,
     if res.get("not_found"):
         return record
     values = dict(res.get("values") or {})
+    _status(args, "карточка", values.get("title_ru"))
     no_skip = getattr(args, "no_skip", False)
     aflags = res.get("apollo_flags") or {}
     # счётчики awards/reviews/keywords/trailers надёжны и в mini-Apollo
@@ -691,17 +704,20 @@ def build_record(client, args, skip: set, kp_id: int, *,
     record["similar"] = res.get("similar") or []
     record["facts"] = res.get("facts")
     if facts_source == "graphql" and gql_session is not None:
+        _status(args, "факты")
         gql_facts = fetch_trivias(kp_id, session=gql_session,
                                   tv_series=bool(res.get("is_series")),
                                   limiter=getattr(args, "gql_limiter", None))
         if gql_facts:
             record["facts"] = gql_facts
     if "awards" not in skip and (not gate or aflags.get("awards_total", 0) > 0):
+        _status(args, "награды")
         ah = client.get(AWARDS_PAGE.format(id=kp_id))
         record["awards"] = parse_awards_page(ah) if ah else []
     elif "awards" not in skip:
         record["awards"] = []
     if "reviews" not in skip and (not gate or aflags.get("reviews_total", 0) > 0):
+        _status(args, "рецензии")
         limit = int(getattr(args, "reviews_limit", 20) or 0)
         reviews: list[dict] = []
         page = 1
@@ -723,11 +739,13 @@ def build_record(client, args, skip: set, kp_id: int, *,
     elif "reviews" not in skip:
         record["reviews"] = []
     if "keywords" not in skip and (not gate or aflags.get("keywords_total", 0) > 0):
+        _status(args, "ключевые слова")
         kh = client.get(KEYWORDS_PAGE.format(id=kp_id))
         record["keywords"] = parse_keywords_page(kh) if kh else []
     elif "keywords" not in skip:
         record["keywords"] = []
     if "videos" not in skip and (not gate or aflags.get("trailers_total", 0) > 0):
+        _status(args, "видео")
         vh = client.get(VIDEO_PAGE.format(id=kp_id))
         vids = parse_video_page(vh, kp_id) if vh else []
         for v in vids:
@@ -736,6 +754,7 @@ def build_record(client, args, skip: set, kp_id: int, *,
     elif "videos" not in skip:
         record["videos"] = []
     if "gallery" not in skip:
+        _status(args, "галерея")
         pages = int(getattr(args, "gallery_pages", 1) or 0)
 
         def _gallery_kind(kind: str) -> list[dict]:
@@ -769,6 +788,7 @@ def build_record(client, args, skip: set, kp_id: int, *,
             r["order_no"] = i
         record["gallery"] = items
     if "persons" not in skip:
+        _status(args, "персоны")
         limit = int(getattr(args, "persons_limit", 0) or 0)
         pids: list[int] = []
         seen_p: set[int] = set()
@@ -808,6 +828,7 @@ def build_record(client, args, skip: set, kp_id: int, *,
                 persons.append(prof)
         record["persons"] = persons
     if "watch" not in skip:
+        _status(args, "где смотреть")
         wsess = gql_session
         if wsess is None:
             wsess = requests.Session()
