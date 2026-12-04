@@ -1,8 +1,9 @@
 # R-Parser-Kinopoisk-Dump
 
-Одностраничный (single-file) парсер каталога **Кинопоиска** (HTML/Apollo, без
-официального API) с терминальным меню и выгрузкой **сразу в JSONL**. SQLite для
-результата не используется — только как необязательный источник ID.
+Парсер каталога **Кинопоиска** (HTML/Apollo, без официального API) с
+терминальным меню и выгрузкой **сразу в JSONL**. Код разбит по модулям в пакете
+`rpkd/`, точка входа — `kinopoisk_dump.py`. SQLite для результата не
+используется — только как необязательный источник ID.
 
 > **Лицензия:** PolyForm Noncommercial 1.0.0 — см. [`license.md`](license.md).
 
@@ -254,8 +255,16 @@ https://github.com/RigbiRaket/R-Parser-Kinopoisk-Dump/releases/tag/dump-2026-12-
 ## Структура
 
 ```
-kinopoisk_dump.py   # парсер + терминальное меню + JSONL/gz (один файл)
-export.py           # экспорт JSONL → sqlite/sql/csv/xlsx/json/parquet
+kinopoisk_dump.py   # точка входа (тонкая), запуск: python kinopoisk_dump.py
+rpkd/               # код парсера, разбит по модулям:
+  base.py           #   константы, утилиты, regex-ы
+  client.py         #   HTTP-клиент (requests/curl, лимитер, прогрев)
+  parsers.py        #   Apollo/DOM и HTML-парсеры страниц
+  graphql.py        #   GraphQL: факты, фильмография, «где смотреть»
+  modes.py          #   поиск/подборки/каталог/справочники/внешние ID
+  record.py         #   сборка записи, кэш персон, запись JSONL, ID из БД
+  cli.py            #   run(), меню, аргументы
+export.py           # конвертер JSONL → sqlite/sql/csv/xlsx/json/parquet
 requirements.txt
 license.md
 example_dump/       # примеры: sample_100, tables, schema.sql, full/
