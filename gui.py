@@ -21,8 +21,8 @@ import time
 from pathlib import Path
 
 try:
-    from PySide6.QtCore import QPoint, QRect, QSize, Qt, QTimer
-    from PySide6.QtGui import QColor, QTextCursor
+    from PySide6.QtCore import QPoint, QPointF, QRect, QSize, Qt, QTimer
+    from PySide6.QtGui import QColor, QPainter, QPolygonF, QTextCursor
     from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox,
                                    QComboBox, QDialog, QFileDialog, QFrame,
                                    QGridLayout, QHBoxLayout, QHeaderView, QLabel,
@@ -63,12 +63,9 @@ QLineEdit { background: #f3f6fb; }
 QComboBox { background: #ffffff; }
 QLineEdit:focus, QComboBox:focus { border: 1px solid #2563eb; }
 QComboBox:hover { border: 1px solid #b9c4d6; }
-QComboBox::down-arrow {
-    width: 10px; height: 10px;
-    image: none; border-left: 5px solid transparent;
-    border-right: 5px solid transparent; border-top: 6px solid #64748b;
-    margin-right: 8px;
-}
+QComboBox::drop-down { border: none; width: 26px; }
+QComboBox::down-arrow { image: none; width: 0; height: 0; }
+QComboBox { padding-right: 26px; }
 QComboBox QAbstractItemView { border: 1px solid #dde3ec; background: #ffffff;
     selection-background-color: #e8f0fe; selection-color: #0f172a; outline: none; }
 QPushButton {
@@ -110,11 +107,13 @@ DANGER = "#dc2626"
 LABEL_W = 230
 LOG_MAX_LINES = 400
 ERROR_ROWS_MAX = 120
+MAX_ID_SCAN = 20_000_000   # верхняя граница перебора для «первых N»
 
 # Источник списка тайтлов (ключ, заголовок, подсказка).
 SOURCE_OPTIONS = [
-    ("first", "Первые N ID (для тестов)",
-     "Взять ID с 1 по N — удобно для пробных прогонов. Например, 100."),
+    ("first", "Первые N существующих ID",
+     "Взять первые N существующих тайтлов, пропуская несуществующие ID. "
+     "Если файл вывода уже есть — продолжит после последнего ID в нём."),
     ("range", "Диапазон ID",
      "Свой диапазон «от»–«до». Для полного прохода укажите большой диапазон."),
     ("custom", "Свой список (вручную или файл)",
@@ -294,11 +293,20 @@ class OptionCombo(QComboBox):
         return self.currentData()
 
     def wheelEvent(self, event):  # noqa: N802
-        # Крутя колесо над закрытым списком, не меняем значение случайно.
-        if self.hasFocus():
-            super().wheelEvent(event)
-        else:
-            event.ignore()
+        # Колесо никогда не меняет значение списка — событие уходит родителю.
+        event.ignore()
+
+    def paintEvent(self, event):  # noqa: N802
+        super().paintEvent(event)
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(QColor("#64748b"))
+        cx = self.width() - 15
+        cy = self.height() / 2
+        painter.drawPolygon(QPolygonF([
+            QPointF(cx - 5, cy - 2), QPointF(cx + 5, cy - 2),
+            QPointF(cx, cy + 4)]))
 
     def hint(self) -> str:
         value = self.currentData()
@@ -382,6 +390,7 @@ class ParserApp(QMainWindow):
         self.splitter.addWidget(self._build_status())
         self.splitter.setStretchFactor(0, 1)
         self.splitter.setStretchFactor(1, 0)
+        self.splitter.setSizes([620, 200])
         body_layout.addWidget(self.splitter, 1)
         layout.addWidget(body, 1)
         layout.addWidget(self._build_actionbar())
@@ -545,6 +554,9 @@ class ParserApp(QMainWindow):
         holder_layout.setContentsMargins(0, 4, 0, 0)
         holder_layout.setSpacing(4)
         body.addWidget(self.source_holder)
+        self.skip_not_found_box = self._check(
+            body, "Пропускать ненайденные",
+            "Не записывать ID, для которых нет тайтла.", True)
         self._source_current: QWidget | None = None
 
     def _clear_layout(self, layout):
@@ -575,7 +587,7 @@ class ParserApp(QMainWindow):
 
     def _source_first(self, layout):
         self.first_count_entry = self._field(
-            layout, "Сколько первых ID", "Возьмёт ID от 1 до указанного числа.",
+            layout, "Сколько первых", "Сколько существующих тайтлов собрать.",
             "", width=120)
         self.first_count_entry.setPlaceholderText("напр. 100")
 
@@ -854,12 +866,12 @@ class ParserApp(QMainWindow):
         self.table.setColumnWidth(0, 100)
         self.table.setColumnWidth(2, 190)
         self.table.setColumnWidth(3, 90)
-        self.table.setMinimumHeight(150)
+        self.table.setMinimumHeight(110)
         body_layout.addWidget(self.table, 1)
         self.log_box = QPlainTextEdit()
         self.log_box.setReadOnly(True)
         self.log_box.setMaximumBlockCount(LOG_MAX_LINES)
-        self.log_box.setFixedHeight(70)
+        self.log_box.setFixedHeight(60)
         body_layout.addWidget(self.log_box)
         outer.addWidget(self.status_body, 1)
         return card
@@ -1031,7 +1043,7 @@ class ParserApp(QMainWindow):
     def _resolve_ids(self, params: dict, client) -> object:
         mode = params.get("mode")
         if mode == "first":
-            return range(1, int(params["count"]) + 1)
+            return range(1, MAX_ID_SCAN)
         if mode == "range":
             return range(int(params["start"] or "1"), int(params["end"]) + 1)
         if mode == "manual":
@@ -1081,6 +1093,13 @@ class ParserApp(QMainWindow):
         settings = self._collect_settings(sections, output)
         settings["ids_only"] = ids_only
         settings["transform"] = transform
+        is_first = source_params.get("mode") == "first"
+        settings["stop_after"] = (int(self._number(self.first_count_entry, 0, int))
+                                  if is_first else 0)
+        settings["skip_not_found"] = (True if is_first
+                                      else self.skip_not_found_box.isChecked())
+        settings["continue_from_last"] = is_first
+        settings["ordered"] = is_first
 
         self.is_running = True
         self.stop_event.clear()
@@ -1115,7 +1134,8 @@ class ParserApp(QMainWindow):
             if not len(ids):
                 self.message_queue.put(("log", "Список тайтлов пуст\n"))
                 return
-            self.message_queue.put(("total", len(ids)))
+            self.message_queue.put(
+                ("total", settings.get("stop_after") or len(ids)))
             run(ids, settings["sections"], settings["out"],
                 max_rps=settings["max_rps"], burst=settings["burst"],
                 parallel=settings["parallel"], retries=settings["retries"],
@@ -1133,6 +1153,10 @@ class ParserApp(QMainWindow):
                 impersonate=settings["impersonate"], compress=settings["compress"],
                 compresslevel=settings["compresslevel"], status=False,
                 ids_only=settings["ids_only"], transform=settings["transform"],
+                stop_after=settings.get("stop_after", 0),
+                skip_not_found=settings.get("skip_not_found", False),
+                continue_from_last=settings.get("continue_from_last", False),
+                ordered=settings.get("ordered", False),
                 on_status=lambda kp, stage, title: self.message_queue.put(
                     ("status", (kp, stage, title))))
         except Exception:  # noqa: BLE001
@@ -1187,6 +1211,9 @@ class ParserApp(QMainWindow):
         return order
 
     def _on_status(self, kp_id, stage, title):
+        if stage == "пропуск":
+            self._remove_active(kp_id)
+            return
         if stage == "готово":
             self._remove_active(kp_id)
             self.finished_count += 1

@@ -25,7 +25,8 @@ def run(ids: list[int], sections: set, out: Path, *,
         compress: bool = False, compresslevel: int = 6,
         status: bool | None = None, on_status=None,
         overwrite: bool = False, ids_only: bool = False,
-        transform=None) -> int:
+        transform=None, stop_after: int = 0, skip_not_found: bool = False,
+        continue_from_last: bool = False, ordered: bool = False) -> int:
     skip = set(ALL_SECTIONS) - sections
     need_gql = False
     if "facts" in sections and facts_source == "graphql":
@@ -82,8 +83,16 @@ def run(ids: list[int], sections: set, out: Path, *,
         except OSError:
             pass
 
-    workers = max(1, int(parallel))
-    todo = max(0, len(ids) - len(done))
+    # «Продолжить после последнего ID в файле» (для режима «первые N существующих»).
+    start_after = max(done) if (continue_from_last and done) else 0
+    if start_after:
+        print(f"продолжаю после ID {start_after}")
+
+    workers = 1 if ordered else max(1, int(parallel))
+    if stop_after and stop_after > 0:
+        todo = stop_after
+    else:
+        todo = max(0, len(ids) - len(done))
     status_local = threading.local()
 
     def _stage_cb(stage, title=None):
@@ -111,16 +120,17 @@ def run(ids: list[int], sections: set, out: Path, *,
     done_count = 0
     counters_lock = threading.Lock()
 
-    def worker(kp_id: int):
+    def worker(kp_id: int) -> bool:
         nonlocal ok, done_count
-        if kp_id in done:
-            return
+        if kp_id in done or kp_id <= start_after:
+            return False
         status_local.kp = kp_id
         if board_enabled:
             board.begin(kp_id)
         elif on_status is not None:
             on_status(kp_id, "старт", None)
         err = False
+        not_found = False
         try:
             if ids_only:
                 rec = {"kp_id": kp_id, "fetched_at": utc_now()}
@@ -128,20 +138,38 @@ def run(ids: list[int], sections: set, out: Path, *,
                 rec = _sanitize(build_record(client, args, skip, kp_id,
                                              gql_session=_gql_session(),
                                              facts_source=facts_source))
+                not_found = bool(rec.get("not_found"))
                 if transform is not None:
                     rec = transform(rec)
         except Exception as e:  # noqa: BLE001
             err = True
             rec = {"kp_id": kp_id, "error": f"{type(e).__name__}: {e}",
                    "fetched_at": utc_now()}
+        if skip_not_found and not_found:
+            if board_enabled:
+                board.finish(ok=True)
+            elif on_status is not None:
+                on_status(kp_id, "пропуск", None)
+            return False
         with counters_lock:
-            writer.write(rec)
-            ok += 1
-            done_count += 1
-            n = done_count
-            if do_resume:
-                with done_path.open("a", encoding="utf-8") as f:
-                    f.write(f"{kp_id}\n")
+            if stop_after and ok >= stop_after:
+                capped = True
+                n = done_count
+            else:
+                capped = False
+                writer.write(rec)
+                ok += 1
+                done_count += 1
+                n = done_count
+                if do_resume:
+                    with done_path.open("a", encoding="utf-8") as f:
+                        f.write(f"{kp_id}\n")
+        if capped:
+            if board_enabled:
+                board.finish(ok=True)
+            elif on_status is not None:
+                on_status(kp_id, "пропуск", None)
+            return False
         if board_enabled:
             board.finish(ok=not err)
         elif on_status is not None:
@@ -153,10 +181,46 @@ def run(ids: list[int], sections: set, out: Path, *,
         elif verbose or n % 10 == 0:
             title = (rec.get("film") or {}).get("title_ru") or "-"
             print(f"[{n}/{total}] {kp_id}  {title}  (+{n})", flush=True)
+        return not err
+
+    def run_bounded():
+        """Параллельный обход с остановкой после `stop_after` записей."""
+        iterator = iter(ids)
+        with ThreadPoolExecutor(max_workers=workers) as ex:
+            futures: dict = {}
+
+            def fill():
+                while len(futures) < workers:
+                    try:
+                        kp = next(iterator)
+                    except StopIteration:
+                        return
+                    if kp in done or kp <= start_after:
+                        continue
+                    futures[ex.submit(worker, kp)] = kp
+
+            fill()
+            while futures:
+                finished, _ = wait(list(futures), return_when=FIRST_COMPLETED)
+                for fut in finished:
+                    futures.pop(fut, None)
+                    try:
+                        fut.result()
+                    except Exception:  # noqa: BLE001
+                        pass
+                if ok >= stop_after:
+                    break
+                fill()
+            for fut in futures:
+                fut.cancel()
 
     if workers == 1:
         for kp_id in ids:
+            if stop_after and ok >= stop_after:
+                break
             worker(kp_id)
+    elif stop_after and stop_after > 0:
+        run_bounded()
     else:
         with ThreadPoolExecutor(max_workers=workers) as ex:
             list(ex.map(worker, ids))
