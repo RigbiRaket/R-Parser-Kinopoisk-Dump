@@ -77,27 +77,39 @@ def run(ids: list[int], sections: set, out: Path, *,
                         transport=transport, impersonate=impersonate)
     client.should_stop = should_stop
 
-    existing, first_error, error_ids = _scan_output_state(out, shard_lines, compress)
-    do_resume = (resume or bool(existing) or bool(error_ids)) and not overwrite
-    if error_ids and do_resume:
+    counters_lock = threading.Lock()
+    progress_path = out.with_suffix(out.suffix + ".progress")
+    if overwrite and progress_path.exists():
+        try:
+            progress_path.unlink()
+        except OSError:
+            pass
+    ok_ids, skip_ids, fail_ids = _read_progress(progress_path)
+    if not (ok_ids or skip_ids or fail_ids):
+        # Старый дамп без прогресс-файла — разово читаем его и заводим прогресс.
+        existing, _first, error_ids = _scan_output_state(out, shard_lines, compress)
+        ok_ids = set(existing)
+        fail_ids = set(error_ids)
+    # Миграция: старые ошибочные строки из дампа убираем (их больше не будет).
+    if fail_ids:
         removed = _strip_errors(out, shard_lines, compress)
         if removed:
-            print(f"чищу старые ошибки для повторной попытки: {removed} записей")
-    done: set[int] = set(existing) if do_resume else set()
-    if do_resume and done:
-        print(f"продолжаю: уже собрано {len(done)} — файл не перезаписываю")
-    elif overwrite and existing:
-        print("перезапись: старые данные игнорирую (--overwrite)")
-    if error_ids:
-        print(f"к повторной попытке: {len(error_ids)} ошибочных тайтлов")
+            print(f"чищу старые ошибки из дампа: {removed} записей")
+    do_resume = (resume or bool(ok_ids) or bool(skip_ids)) and not overwrite
+    done: set[int] = (ok_ids | skip_ids) if do_resume else set()
+    if ok_ids:
+        extra = f", пропущено (нет тайтла) {len(skip_ids)}" if skip_ids else ""
+        print(f"продолжаю: уже собрано {len(ok_ids)}{extra} — файл не перезаписываю")
+    if fail_ids:
+        print(f"к повторной попытке: {len(fail_ids)} ошибочных тайтлов")
 
     # Цель «первые N» = сколько успешных тайтлов должно быть в файле всего.
     requested = stop_after if (stop_after and stop_after > 0) else 0
-    baseline = len(existing)
+    baseline = len(ok_ids)
     if requested:
-        remaining = max(0, requested - len(existing))
+        remaining = max(0, requested - len(ok_ids))
         if remaining == 0:
-            print(f"Цель достигнута: в файле уже {len(existing)} тайтлов "
+            print(f"Цель достигнута: в файле уже {len(ok_ids)} тайтлов "
                   f"(нужно {requested}).")
             person_cache.close()
             return 0
@@ -105,15 +117,13 @@ def run(ids: list[int], sections: set, out: Path, *,
     else:
         stop_after = 0
 
-    # «Продолжить с того места, где была первая ошибка» (иначе — после
-    # последнего собранного ID).
     start_after = 0
-    if continue_from_last:
-        if first_error is not None:
-            start_after = max(0, first_error - 1)
-            print(f"продолжаю с первого ошибочного ID {first_error}")
-        elif done:
-            start_after = max(done)
+    progress_fh = progress_path.open("a", encoding="utf-8", newline="\n")
+
+    def write_progress(kp_id: int, state: str):
+        with counters_lock:
+            progress_fh.write(f"{kp_id} {state}\n")
+            progress_fh.flush()
 
     workers = max(1, int(parallel))
     if requested:
@@ -146,7 +156,6 @@ def run(ids: list[int], sections: set, out: Path, *,
     ok = 0
     done_count = 0
     fields_total = 0
-    counters_lock = threading.Lock()
 
     def _start_status(kp_id):
         if on_status is not None:
@@ -184,6 +193,7 @@ def run(ids: list[int], sections: set, out: Path, *,
     def commit(kp_id: int, rec: dict, err: bool, not_found: bool) -> bool:
         nonlocal ok, done_count, fields_total
         if skip_not_found and not_found:
+            write_progress(kp_id, "skip")
             _finish_status(kp_id, "пропуск", None)
             return False
         with counters_lock:
@@ -192,16 +202,23 @@ def run(ids: list[int], sections: set, out: Path, *,
                 n = done_count
             else:
                 capped = False
-                writer.write(rec)
-                ok += 1
                 done_count += 1
                 n = done_count
+                if err:
+                    # Ошибки НЕ пишем в дамп — только в прогресс (для повтора).
+                    progress_fh.write(f"{kp_id} fail\n")
+                    progress_fh.flush()
+                else:
+                    writer.write(rec)
+                    ok += 1
+                    fields_total += _count_fields(rec.get("film") or {})
+                    progress_fh.write(f"{kp_id} ok\n")
+                    progress_fh.flush()
         if capped:
             _finish_status(kp_id, "пропуск", None)
             return False
-        fields_total += _count_fields(rec.get("film") or {})
         if on_stats is not None:
-            on_stats(baseline + done_count, fields_total)
+            on_stats(baseline + ok, fields_total)
         _finish_status(kp_id, "ошибка" if err else "готово",
                        (rec.get("film") or {}).get("title_ru"))
         if (not board_enabled and on_status is None
@@ -380,6 +397,10 @@ def run(ids: list[int], sections: set, out: Path, *,
     if board_enabled:
         board.close()
     writer.close()
+    try:
+        progress_fh.close()
+    except Exception:  # noqa: BLE001
+        pass
     person_cache.close()
     spent = time.monotonic() - started
     rps = (client.requests / spent) if spent > 0 else 0.0

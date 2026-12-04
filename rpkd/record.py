@@ -1050,6 +1050,41 @@ def _strip_errors(base: Path, shard_lines: int, compress: bool = False) -> int:
     return removed
 
 
+def _read_progress(path: Path):
+    """Читает прогресс-файл: возвращает (ok, skip, fail) — множества kp_id.
+
+    Последний статус по kp_id побеждает. `ok` — записано в дамп,
+    `skip` — тайтла нет (not_found), `fail` — ошибка (нужно повторить).
+    """
+    ok: set[int] = set()
+    skip: set[int] = set()
+    fail: set[int] = set()
+    if not path.exists():
+        return ok, skip, fail
+    status: dict[int, str] = {}
+    try:
+        with path.open("rt", encoding="utf-8", errors="replace") as handle:
+            for line in handle:
+                parts = line.split()
+                if len(parts) != 2:
+                    continue
+                try:
+                    kp = int(parts[0])
+                except ValueError:
+                    continue
+                status[kp] = parts[1]
+    except OSError:
+        return ok, skip, fail
+    for kp, state in status.items():
+        if state == "ok":
+            ok.add(kp)
+        elif state == "skip":
+            skip.add(kp)
+        else:
+            fail.add(kp)
+    return ok, skip, fail
+
+
 def _collect_existing_ids(base: Path, shard_lines: int,
                           compress: bool = False) -> set[int]:
     """kp_id уже записанных успешных записей (ошибочные не считаются)."""
