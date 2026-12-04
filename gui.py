@@ -36,8 +36,11 @@ except Exception as exc:  # noqa: BLE001
     raise SystemExit("Нужен пакет PySide6. Установите: pip install PySide6\n"
                      f"({exc})")
 
-from rpkd.base import (DEFAULT_SPEED_PRESET, SECTION_HINTS, SECTION_TITLES,
-                       SPEED_PRESETS)
+from rpkd.base import (COLLECTION_OPTIONS, DATA_MODES, DEFAULT_SPEED_PRESET,
+                       EXPORT_SUFFIX, FILM_FIELD_OPTIONS, FORMAT_HINTS,
+                       IMPERSONATE_OPTIONS, MAX_ID_SCAN, SECTION_HINTS,
+                       SECTION_TITLES, SOURCE_OPTIONS, SPEED_PRESETS,
+                       TRANSPORT_OPTIONS, make_transform)
 from rpkd.cli import run
 from rpkd.client import HtmlClient
 from rpkd.modes import (fetch_catalog, fetch_external_ids, fetch_list,
@@ -115,113 +118,6 @@ MUTED = "#64748b"
 LABEL_W = 230
 LOG_MAX_LINES = 400
 ERROR_ROWS_MAX = 120
-MAX_ID_SCAN = 20_000_000   # верхняя граница перебора для «первых N»
-
-# Источник списка тайтлов (ключ, заголовок, подсказка).
-SOURCE_OPTIONS = [
-    ("first", "Первые N существующих ID",
-     "Взять первые N существующих тайтлов, пропуская несуществующие ID. "
-     "Если файл вывода уже есть — продолжит после последнего ID в нём."),
-    ("range", "Диапазон ID",
-     "Свой диапазон «от»–«до». Для полного прохода укажите большой диапазон."),
-    ("custom", "Свой список (вручную или файл)",
-     "Перечислите kp_id через запятую или укажите файл (txt / JSONL)."),
-    ("search", "Поиск по сайту",
-     "Найти тайтлы по названию и собрать их."),
-    ("collection", "Подборка Кинопоиска",
-     "Готовые подборки: Top-250, популярное, сериалы."),
-    ("catalog_filter", "Каталог с фильтрами",
-     "Отбор по жанру, стране и годам."),
-    ("random", "Случайные тайтлы",
-     "Несколько случайных тайтлов из Top-250."),
-    ("db", "Из своей базы SQLite (если есть)",
-     "Только для случая, когда у вас уже есть база каталога со списком kp_id."),
-]
-COLLECTION_OPTIONS = [
-    ("top250", "Top-250 фильмов", "250 лучших фильмов."),
-    ("popular", "Популярное", "Сейчас популярные тайтлы."),
-    ("series/top250", "Top-250 сериалов", "250 лучших сериалов."),
-]
-TRANSPORT_OPTIONS = [
-    ("curl", "curl", "HTTP/2 и маскировка под браузер: быстрее и незаметнее."),
-    ("requests", "requests", "Обычный HTTP/1.1: проще, но медленнее."),
-]
-IMPERSONATE_OPTIONS = [
-    ("chrome", "Chrome", "Свежий профиль Chrome (по умолчанию)."),
-    ("chrome110", "Chrome 110", "Если сайт не принимает новый профиль."),
-    ("edge101", "Edge 101", "Профиль браузера Edge."),
-    ("firefox", "Firefox", "Профиль Firefox."),
-    ("safari", "Safari", "Профиль Safari."),
-    ("custom", "Другой профиль…", "Указать имя профиля вручную."),
-]
-DATA_MODES = [
-    ("full", "Полный (все данные)",
-     "Карточка и все разделы по каждому тайтлу."),
-    ("ids", "Только kp_id (без загрузки страниц)",
-     "Быстро: сохраняются только идентификаторы, без запросов к страницам."),
-    ("title", "Только название и год",
-     "Один запрос на тайтл; сохраняются название и год."),
-    ("desc", "Только описание",
-     "Один запрос на тайтл; сохраняется описание."),
-    ("custom", "Свой набор (разделы и поля)",
-     "Выбрать разделы и поля карточки вручную."),
-]
-# Поля карточки фильма (ключ, подпись).
-FILM_FIELD_OPTIONS = [
-    ("title_ru", "Название"),
-    ("title_original", "Оригинальное название"),
-    ("year", "Год"),
-    ("description", "Описание"),
-    ("short_description", "Краткое описание"),
-    ("slogan", "Слоган"),
-    ("genres_json", "Жанры"),
-    ("countries_json", "Страны"),
-    ("duration_minutes", "Длительность"),
-    ("age_rating", "Возрастной рейтинг"),
-    ("mpaa_rating", "Рейтинг MPAA"),
-    ("rating_kp", "Рейтинг Кинопоиска"),
-    ("rating_imdb", "Рейтинг IMDb"),
-    ("premiere_ru", "Премьера в РФ"),
-    ("studios_json", "Студии"),
-    ("box_office_json", "Сборы и бюджет"),
-    ("poster_url", "Постер"),
-    ("backdrop_url", "Фоновое изображение"),
-    ("top250_rank", "Место в Top-250"),
-]
-# Какие ключи записи принадлежат какому разделу (для «своего набора»).
-SECTION_KEYS = {
-    "staff": ["credits"],
-    "facts": ["facts"],
-    "seasons": ["seasons", "episodes"],
-    "similar": ["similar"],
-    "relations": ["similar"],
-    "videos": ["videos"],
-    "awards": ["awards"],
-    "reviews": ["reviews"],
-    "keywords": ["keywords"],
-    "gallery": ["gallery"],
-    "stills": ["images"],
-    "persons": ["persons"],
-    "watch": ["watch"],
-    "studios": [],
-    "box_office": [],
-}
-ALL_SECTION_KEYS = {k for keys in SECTION_KEYS.values() for k in keys}
-FORMAT_HINTS = {
-    "sqlite": "Одна база SQLite с таблицами.",
-    "sql": "SQL-дамп (CREATE + INSERT).",
-    "csv": "CSV по папкам.",
-    "xlsx": "Excel-книга.",
-    "json": "Один JSON-массив.",
-    "ndjson": "JSON-строки (по одной на запись).",
-    "parquet": "Parquet (колоночный формат).",
-}
-EXPORT_SUFFIX = {
-    "sqlite": ".sqlite3", "sql": ".sql", "json": ".json", "ndjson": ".ndjson",
-    "xlsx": ".xlsx", "csv": "", "parquet": "",
-}
-
-
 # ------------------------------------------------------------------ утилиты
 class FlowLayout(QLayout):
     """Раскладка «потоком»: элементы заполняют всю ширину и переносятся."""
@@ -337,24 +233,6 @@ class _StreamToQueue:
         pass
 
 
-def make_transform(keep_fields, keep_sections=None):
-    """Оставляет выбранные поля карточки и разделы записи."""
-    keys = set(keep_fields)
-    drop: set[str] = set()
-    if keep_sections is not None:
-        allowed: set[str] = set()
-        for section in keep_sections:
-            allowed.update(SECTION_KEYS.get(section, []))
-        drop = ALL_SECTION_KEYS - allowed
-
-    def transform(record: dict) -> dict:
-        film = record.get("film")
-        if isinstance(film, dict):
-            record["film"] = {k: v for k, v in film.items() if k in keys}
-        for key in drop:
-            record.pop(key, None)
-        return record
-    return transform
 
 
 # -------------------------------------------------------------------- окно
