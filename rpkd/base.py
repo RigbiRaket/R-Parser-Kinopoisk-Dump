@@ -36,7 +36,7 @@ from requests.adapters import HTTPAdapter
 # ============================================================
 #                         ПУТИ / URL-Ы
 # ============================================================
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parent.parent  # корень проекта (пакет в rpkd/)
 DB_PATH = ROOT / "kp_catalog.sqlite3"      # только для режима SQLite (см. kinopoisk_dump)
 RAW_DIR = ROOT / "raw" / "html"
 LOG_PATH = ROOT / "logs" / "kinopoisk_dump.log"
