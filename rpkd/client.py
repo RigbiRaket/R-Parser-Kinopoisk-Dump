@@ -29,6 +29,7 @@ class HtmlClient:
         self.retries = max(1, retries)
         self.max_requests = max_requests
         self.timeout = timeout
+        self.should_stop = None  # callable() -> bool, для быстрой остановки
         self.warmup = warmup
         self.debug_html = debug_html
         self.requests = 0
@@ -153,7 +154,18 @@ class HtmlClient:
             self._next_slot = slot + 1.0 / rate
         wait_s = slot - now
         if wait_s > 0:
-            time.sleep(wait_s)
+            self._sleep(wait_s)
+
+    def _sleep(self, seconds: float):
+        """Сон с проверкой остановки (чтобы «Стоп» срабатывал быстро)."""
+        end = time.monotonic() + max(0.0, seconds)
+        while True:
+            if self.should_stop is not None and self.should_stop():
+                raise StopRequested()
+            left = end - time.monotonic()
+            if left <= 0:
+                return
+            time.sleep(min(0.2, left))
 
     def _on_success(self):
         """AIMD: медленно повышаем rps после серии успехов."""
@@ -183,6 +195,8 @@ class HtmlClient:
         blocked_streak = 0
 
         for attempt in range(1, self.retries + 1):
+            if self.should_stop is not None and self.should_stop():
+                raise StopRequested()
             self._count()
             self._throttle()
 
@@ -195,7 +209,7 @@ class HtmlClient:
                 self._reset_session()
                 if attempt >= self.retries:
                     raise
-                time.sleep(min(2 ** attempt, 8))
+                self._sleep(min(2 ** attempt, 8))
                 continue
 
             if r.status_code == 404:
@@ -216,7 +230,7 @@ class HtmlClient:
                 last_err = RuntimeError(f"HTTP {r.status_code} на {url}")
                 if attempt >= self.retries:
                     raise last_err
-                time.sleep(2 * attempt)
+                self._sleep(2 * attempt)
                 continue
 
             if r.status_code != 200:

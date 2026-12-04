@@ -371,6 +371,7 @@ class ParserApp(QMainWindow):
         self._last_counter = 0.0
         self._log_lines: list[str] = []
         self._run_token = 0
+        self._stats_text = ""
 
         root = QWidget()
         root.setObjectName("root")
@@ -840,12 +841,11 @@ class ParserApp(QMainWindow):
         title = QLabel("Статус тайтлов")
         title.setObjectName("cardtitle")
         header.addWidget(title)
-        header.addStretch(1)
+        header.addSpacing(10)
         self.status_subtitle = QLabel("")
         self.status_subtitle.setObjectName("sub")
-        self.status_subtitle.setMinimumWidth(90)
-        self.status_subtitle.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         header.addWidget(self.status_subtitle)
+        header.addStretch(1)
         self.status_toggle = QToolButton()
         self.status_toggle.setText("▾")
         self.status_toggle.setFixedSize(28, 26)
@@ -1117,6 +1117,9 @@ class ParserApp(QMainWindow):
         self.is_running = True
         self.stop_event.clear()
         self._run_token += 1
+        self._stats_text = ""
+        self._log_lines.clear()
+        self.log_box.setPlainText("")
         self.active_rows.clear()
         self.error_rows.clear()
         self.active_stages.clear()
@@ -1129,7 +1132,7 @@ class ParserApp(QMainWindow):
         self.progress.setRange(0, 1)
         self.progress.setValue(0)
         self.counter_label.setText("получаю список тайтлов…")
-        self.status_subtitle.setText("работа…")
+        self.status_subtitle.setText("идёт сбор")
         threading.Thread(target=self._run_bg,
                          args=(settings, source_params, self._run_token),
                          daemon=True).start()
@@ -1173,6 +1176,8 @@ class ParserApp(QMainWindow):
                 continue_from_last=settings.get("continue_from_last", False),
                 ordered=settings.get("ordered", False),
                 should_stop=lambda: self.stop_event.is_set(),
+                on_stats=lambda done, fields: self.message_queue.put(
+                    ("stats", token, done, fields)),
                 on_status=lambda kp, stage, title: self.message_queue.put(
                     ("status", token, kp, stage, title)))
         except Exception:  # noqa: BLE001
@@ -1184,7 +1189,9 @@ class ParserApp(QMainWindow):
 
     def _stop_run(self):
         self.stop_event.set()
+        self.stop_button.setEnabled(False)
         self.counter_label.setText("останавливаю…")
+        self.status_subtitle.setText("останавливаю…")
 
     # ------------------------------------------------------ очередь
     def _drain(self):
@@ -1205,6 +1212,11 @@ class ParserApp(QMainWindow):
                         self.progress.setValue(0)
                 elif kind == "log":
                     logs.append(message[1])
+                elif kind == "stats":
+                    _, token, done, fields = message
+                    if token == self._run_token and self.is_running:
+                        self._stats_text = f"{done} тайтлов · {fields} параметров"
+                        self.status_subtitle.setText("идёт сбор · " + self._stats_text)
                 elif kind == "finish":
                     if message[1] == self._run_token:
                         self._finish()
@@ -1322,7 +1334,8 @@ class ParserApp(QMainWindow):
             self._remove_active(kp_id)
         self.start_button.setEnabled(True)
         self.stop_button.setEnabled(False)
-        self.status_subtitle.setText("")
+        self.status_subtitle.setText(
+            ("собрано · " + self._stats_text) if self._stats_text else "")
         self._refresh_counter()
 
     # ------------------------------------------------------ диалоги

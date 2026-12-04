@@ -9,6 +9,17 @@ from .record import *  # noqa: F401,F403
 from .ui import *  # noqa: F401,F403
 
 
+def _count_fields(obj) -> int:
+    """Считает непустые значения (записанные параметры) в записи."""
+    if isinstance(obj, dict):
+        return sum(_count_fields(v) for v in obj.values())
+    if isinstance(obj, (list, tuple)):
+        return sum(_count_fields(v) for v in obj)
+    if obj is None or obj == "":
+        return 0
+    return 1
+
+
 # ---------------------------------------------------------------- run
 def run(ids: list[int], sections: set, out: Path, *,
         max_rps: float, burst: int, parallel: int, retries: int,
@@ -27,7 +38,7 @@ def run(ids: list[int], sections: set, out: Path, *,
         overwrite: bool = False, ids_only: bool = False,
         transform=None, stop_after: int = 0, skip_not_found: bool = False,
         continue_from_last: bool = False, ordered: bool = False,
-        should_stop=None) -> int:
+        should_stop=None, on_stats=None) -> int:
     skip = set(ALL_SECTIONS) - sections
     need_gql = False
     if "facts" in sections and facts_source == "graphql":
@@ -59,10 +70,12 @@ def run(ids: list[int], sections: set, out: Path, *,
         filmography_pages=max(0, int(filmography_pages)),
         person_cache=person_cache,
         gql_limiter=gql_limiter,
+        should_stop=should_stop,
     )
     client = HtmlClient(max_rps=max_rps, burst=burst, retries=retries,
                         adaptive=adaptive, min_rps=min_rps,
                         transport=transport, impersonate=impersonate)
+    client.should_stop = should_stop
 
     done_path = out.with_suffix(out.suffix + ".done")
     existing = _collect_existing_ids(out, shard_lines, compress)
@@ -119,6 +132,7 @@ def run(ids: list[int], sections: set, out: Path, *,
     total = len(ids)
     ok = 0
     done_count = 0
+    fields_total = 0
     counters_lock = threading.Lock()
 
     def _start_status(kp_id):
@@ -146,6 +160,8 @@ def run(ids: list[int], sections: set, out: Path, *,
                 not_found = bool(rec.get("not_found"))
                 if transform is not None:
                     rec = transform(rec)
+        except StopRequested:
+            raise
         except Exception as e:  # noqa: BLE001
             err = True
             rec = {"kp_id": kp_id, "error": f"{type(e).__name__}: {e}",
@@ -153,7 +169,7 @@ def run(ids: list[int], sections: set, out: Path, *,
         return rec, err, not_found
 
     def commit(kp_id: int, rec: dict, err: bool, not_found: bool) -> bool:
-        nonlocal ok, done_count
+        nonlocal ok, done_count, fields_total
         if skip_not_found and not_found:
             _finish_status(kp_id, "пропуск", None)
             return False
@@ -173,6 +189,9 @@ def run(ids: list[int], sections: set, out: Path, *,
         if capped:
             _finish_status(kp_id, "пропуск", None)
             return False
+        fields_total += _count_fields(rec.get("film") or {})
+        if on_stats is not None:
+            on_stats(done_count, fields_total)
         _finish_status(kp_id, "ошибка" if err else "готово",
                        (rec.get("film") or {}).get("title_ru"))
         if (not board_enabled and on_status is None
@@ -190,7 +209,11 @@ def run(ids: list[int], sections: set, out: Path, *,
             board.begin(kp_id)
         else:
             _start_status(kp_id)
-        rec, err, not_found = make_record(kp_id)
+        try:
+            rec, err, not_found = make_record(kp_id)
+        except StopRequested:
+            _finish_status(kp_id, "пропуск", None)
+            return False
         return commit(kp_id, rec, err, not_found)
 
     def scan_ordered():
@@ -204,7 +227,13 @@ def run(ids: list[int], sections: set, out: Path, *,
         with ThreadPoolExecutor(max_workers=workers) as ex:
 
             def submit_more():
-                while len(pending) < window:
+                while True:
+                    if stop_after:
+                        limit = max(1, min(window, stop_after - ok))
+                    else:
+                        limit = window
+                    if len(pending) >= limit:
+                        return
                     try:
                         kp = next(iterator)
                     except StopIteration:
@@ -222,15 +251,27 @@ def run(ids: list[int], sections: set, out: Path, *,
             while order:
                 if stop_now():
                     break
-                kp = order.popleft()
-                future = pending.pop(kp)
+                head = order[0]
+                future = pending[head]
+                if not future.done():
+                    wait(list(pending.values()), timeout=0.25,
+                         return_when=FIRST_COMPLETED)
+                    if stop_now():
+                        break
+                    if not future.done():
+                        continue
+                order.popleft()
+                pending.pop(head, None)
                 try:
                     rec, err, not_found = future.result()
+                except StopRequested:
+                    _finish_status(head, "пропуск", None)
+                    continue
                 except Exception:  # noqa: BLE001
                     rec, err, not_found = (
-                        {"kp_id": kp, "error": "worker failed",
+                        {"kp_id": head, "error": "worker failed",
                          "fetched_at": utc_now()}, True, False)
-                commit(kp, rec, err, not_found)
+                commit(head, rec, err, not_found)
                 if stop_after and ok >= stop_after:
                     break
                 submit_more()
@@ -260,11 +301,14 @@ def run(ids: list[int], sections: set, out: Path, *,
             while futures:
                 if stop_now():
                     break
-                finished, _ = wait(list(futures), return_when=FIRST_COMPLETED)
+                finished, _ = wait(list(futures), timeout=0.3,
+                                   return_when=FIRST_COMPLETED)
                 for fut in finished:
                     futures.pop(fut, None)
                     try:
                         fut.result()
+                    except StopRequested:
+                        pass
                     except Exception:  # noqa: BLE001
                         pass
                 if stop_after and ok >= stop_after:
@@ -296,10 +340,13 @@ def run(ids: list[int], sections: set, out: Path, *,
             while futures:
                 if stop_now():
                     break
-                finished, futures = wait(futures, return_when=FIRST_COMPLETED)
+                finished, futures = wait(futures, timeout=0.3,
+                                         return_when=FIRST_COMPLETED)
                 for fut in finished:
                     try:
                         fut.result()
+                    except StopRequested:
+                        pass
                     except Exception:  # noqa: BLE001
                         pass
                 fill()
@@ -328,6 +375,7 @@ def run(ids: list[int], sections: set, out: Path, *,
     rps = (client.requests / spent) if spent > 0 else 0.0
     print(f"\nГотово: {ok} тайтлов за {spent:.1f} с → {writer.path}")
     print(f"Секции: {', '.join(sorted(sections)) or 'только карточка'}")
+    print(f"Записано параметров: {fields_total}")
     print(f"Запросов: {client.requests} | ~{rps:.1f} rps | "
           f"лимит: {client.current_rps:.1f} "
           f"({'adaptive' if client.adaptive else 'fixed'}) | "
