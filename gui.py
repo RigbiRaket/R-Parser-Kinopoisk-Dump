@@ -870,7 +870,13 @@ class ParserApp(QMainWindow):
         self.status_body = QWidget()
         body_layout = QVBoxLayout(self.status_body)
         body_layout.setContentsMargins(0, 0, 0, 0)
-        body_layout.setSpacing(6)
+        body_layout.setSpacing(0)
+
+        # Внутренний разделитель: список тайтлов <-> окно лога (можно тянуть).
+        self.status_split = QSplitter(Qt.Vertical)
+        self.status_split.setHandleWidth(8)
+        self.status_split.setChildrenCollapsible(False)
+
         self.tree = QTreeWidget()
         self.tree.setColumnCount(4)
         self.tree.setHeaderLabels(
@@ -888,13 +894,19 @@ class ParserApp(QMainWindow):
         self.tree.setColumnWidth(0, 90)
         self.tree.setColumnWidth(2, 170)
         self.tree.setColumnWidth(3, 80)
-        self.tree.setMinimumHeight(110)
-        body_layout.addWidget(self.tree, 1)
+        self.tree.setMinimumHeight(80)
+        self.status_split.addWidget(self.tree)
+
         self.log_box = QPlainTextEdit()
         self.log_box.setReadOnly(True)
         self.log_box.setMaximumBlockCount(LOG_MAX_LINES)
-        self.log_box.setFixedHeight(60)
-        body_layout.addWidget(self.log_box)
+        self.log_box.setMinimumHeight(46)
+        self.status_split.addWidget(self.log_box)
+
+        self.status_split.setStretchFactor(0, 1)
+        self.status_split.setStretchFactor(1, 0)
+        self.status_split.setSizes([200, 90])
+        body_layout.addWidget(self.status_split, 1)
         outer.addWidget(self.status_body, 1)
         return card
 
