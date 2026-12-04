@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""R-Parser-Kinopoisk-Dump — графический интерфейс (customtkinter).
+"""R-Parser-Kinopoisk-Dump — графический интерфейс на PySide6 (Qt).
 
 Запуск:  python gui.py   (или  python kinopoisk_dump.py --gui)
 
-Светлый одноэкранный интерфейс. Настройки — компактными списками и полями,
-у каждого варианта есть подсказка. Внизу — управление и сворачиваемая панель
-статуса (активные тайтлы, прогресс, лог).
+Светлый адаптивный интерфейс: список тайтлов, разделы/поля данных, скорость,
+вывод. Внизу — управление и сворачиваемая панель статуса (активные тайтлы,
+прогресс и лог).
 
-Требует пакет customtkinter (только для GUI, см. README).
+Зависимость: PySide6 (только для GUI).
 """
 from __future__ import annotations
 
@@ -18,17 +18,22 @@ import random as _random
 import sys
 import threading
 import time
-import tkinter as tk
 from pathlib import Path
-from tkinter import filedialog, messagebox, ttk
 
 try:
-    import customtkinter as ctk
+    from PySide6.QtCore import QPoint, QRect, QSize, Qt, QTimer
+    from PySide6.QtGui import QColor, QTextCursor
+    from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox,
+                                   QComboBox, QDialog, QFileDialog, QFrame,
+                                   QGridLayout, QHBoxLayout, QHeaderView, QLabel,
+                                   QLayout, QLineEdit, QMainWindow, QMessageBox,
+                                   QPlainTextEdit, QProgressBar, QPushButton,
+                                   QRadioButton, QScrollArea, QSizePolicy,
+                                   QSplitter, QTableWidget, QTableWidgetItem,
+                                   QToolButton, QVBoxLayout, QWidget)
 except Exception as exc:  # noqa: BLE001
-    raise SystemExit(
-        "Нужен пакет customtkinter. Установите: pip install customtkinter\n"
-        f"({exc})"
-    )
+    raise SystemExit("Нужен пакет PySide6. Установите: pip install PySide6\n"
+                     f"({exc})")
 
 from rpkd.base import (DEFAULT_SPEED_PRESET, SECTION_HINTS, SECTION_TITLES,
                        SPEED_PRESETS)
@@ -40,41 +45,71 @@ from rpkd.record import ALL_SECTIONS, ids_from_db, ids_from_file, parse_ids
 
 
 # --------------------------------------------------------------------- вид
-ctk.set_appearance_mode("light")
-ctk.set_default_color_theme("blue")
+QSS = """
+* { font-family: 'Segoe UI'; font-size: 13px; color: #0f172a; }
+QWidget#root { background: #eef1f6; }
+QLabel#h1 { font-size: 19px; font-weight: 600; }
+QLabel#sub { color: #64748b; font-size: 12px; }
+QLabel#hint { color: #64748b; font-size: 12px; }
+QLabel#cardtitle { font-size: 15px; font-weight: 600; }
+QFrame#card { background: #ffffff; border: 1px solid #dde3ec; border-radius: 12px; }
+QFrame#topbar { background: #ffffff; border-bottom: 1px solid #dde3ec; }
+QFrame#actionbar { background: #ffffff; border: 1px solid #dde3ec; border-radius: 12px; }
+QLineEdit, QComboBox {
+    background: #f3f6fb; border: 1px solid #dde3ec; border-radius: 8px;
+    padding: 4px 8px; min-height: 24px;
+}
+QLineEdit:focus, QComboBox:focus { border: 1px solid #2563eb; background: #ffffff; }
+QComboBox::drop-down { border: none; width: 22px; }
+QComboBox QAbstractItemView { border: 1px solid #dde3ec; background: #ffffff;
+    selection-background-color: #e8f0fe; selection-color: #0f172a; outline: none; }
+QPushButton {
+    background: #eef1f6; border: 1px solid #dde3ec; border-radius: 8px;
+    padding: 6px 12px;
+}
+QPushButton:hover { background: #e2e8f0; }
+QPushButton:disabled { color: #94a3b8; }
+QPushButton#primary { background: #2563eb; color: #ffffff; border: none;
+    font-weight: 600; padding: 7px 16px; }
+QPushButton#primary:hover { background: #1d4ed8; }
+QPushButton#primary:disabled { background: #9db8ea; }
+QPushButton#ghost { background: transparent; border: none; padding: 4px 8px; }
+QPushButton#ghost:hover { background: #f1f5fb; }
+QCheckBox { spacing: 8px; }
+QRadioButton { spacing: 8px; }
+QProgressBar { background: #dbe3ef; border: none; border-radius: 6px;
+    height: 12px; text-align: center; }
+QProgressBar::chunk { background: #2563eb; border-radius: 6px; }
+QScrollArea { border: none; }
+QScrollBar:vertical { background: transparent; width: 12px; margin: 2px; }
+QScrollBar::handle:vertical { background: #c3ccdb; border-radius: 5px;
+    min-height: 32px; }
+QScrollBar::handle:vertical:hover { background: #9fb0c9; }
+QScrollBar::add-line, QScrollBar::sub-line { height: 0; background: none; }
+QScrollBar::add-page, QScrollBar::sub-page { background: none; }
+QTableWidget { border: 1px solid #e3e8f0; border-radius: 8px; gridline-color: #eef2f8;
+    selection-background-color: #e8f0fe; selection-color: #0f172a; }
+QHeaderView::section { background: #eef2f8; border: none; padding: 6px;
+    color: #64748b; font-weight: 600; }
+QPlainTextEdit { background: #f7f9fc; border: 1px solid #e3e8f0;
+    border-radius: 8px; color: #475569; }
+"""
 
 ACCENT = "#2563eb"
-ACCENT_HOVER = "#1d4ed8"
-ACCENT_SOFT = "#e8f0fe"
-BG = "#eef1f6"
-FIELD_BG = "#f3f6fb"
-CARD = "#ffffff"
-BORDER = "#dde3ec"
-TEXT = "#0f172a"
-MUTED = "#64748b"
 OK = "#16a34a"
 DANGER = "#dc2626"
-FONT = ("Segoe UI", 13)
-FONT_SM = ("Segoe UI", 12)
-FONT_B = ("Segoe UI Semibold", 13)
-FONT_H = ("Segoe UI Semibold", 19)
-FONT_H2 = ("Segoe UI Semibold", 15)
 
-ENTRY_W = 150          # единая ширина коротких полей
-LABEL_W = 320          # единая ширина подписи слева
-MENU_W = 300           # ширина выпадающих списков
+LABEL_W = 230
 LOG_MAX_LINES = 400
 ERROR_ROWS_MAX = 120
 
-# Источник списка тайтлов: ключ, заголовок, подсказка.
+# Источник списка тайтлов (ключ, заголовок, подсказка).
 SOURCE_OPTIONS = [
-    ("whole", "Весь каталог Кинопоиска",
-     "Обойти все тайтлы из базы каталога (≈1,09 млн). Можно прерывать: "
-     "повторный запуск продолжит с места."),
-    ("db_part", "Часть каталога (из базы)",
-     "Взять из базы первые N тайтлов или начиная со смещения."),
-    ("custom", "Свой список (ID вручную или файл)",
-     "Перечислить kp_id через запятую или указать файл со списком."),
+    ("range", "Диапазон ID (тесты и полный проход)",
+     "Укажите «от» и «до». Для теста, например, 1–100; для всего каталога — "
+     "большой диапазон. Ненайденные ID просто помечаются."),
+    ("custom", "Свой список (вручную или файл)",
+     "Перечислите kp_id через запятую или укажите файл (txt / JSONL)."),
     ("search", "Поиск по сайту",
      "Найти тайтлы по названию и собрать их."),
     ("collection", "Подборка Кинопоиска",
@@ -82,7 +117,9 @@ SOURCE_OPTIONS = [
     ("catalog_filter", "Каталог с фильтрами",
      "Отбор по жанру, стране и годам."),
     ("random", "Случайные тайтлы",
-     "Несколько случайных тайтлов из базы или Top-250."),
+     "Несколько случайных тайтлов из Top-250."),
+    ("db", "Из своей базы SQLite (если есть)",
+     "Только для случая, когда у вас уже есть база каталога со списком kp_id."),
 ]
 COLLECTION_OPTIONS = [
     ("top250", "Top-250 фильмов", "250 лучших фильмов."),
@@ -101,6 +138,59 @@ IMPERSONATE_OPTIONS = [
     ("safari", "Safari", "Профиль Safari."),
     ("custom", "Другой профиль…", "Указать имя профиля вручную."),
 ]
+DATA_MODES = [
+    ("full", "Полный (все данные)",
+     "Карточка и все разделы по каждому тайтлу."),
+    ("ids", "Только kp_id (без загрузки страниц)",
+     "Быстро: сохраняются только идентификаторы, без запросов к страницам."),
+    ("title", "Только название и год",
+     "Один запрос на тайтл; сохраняются название и год."),
+    ("desc", "Только описание",
+     "Один запрос на тайтл; сохраняется описание."),
+    ("custom", "Свой набор (разделы и поля)",
+     "Выбрать разделы и поля карточки вручную."),
+]
+# Поля карточки фильма (ключ, подпись).
+FILM_FIELD_OPTIONS = [
+    ("title_ru", "Название"),
+    ("title_original", "Оригинальное название"),
+    ("year", "Год"),
+    ("description", "Описание"),
+    ("short_description", "Краткое описание"),
+    ("slogan", "Слоган"),
+    ("genres_json", "Жанры"),
+    ("countries_json", "Страны"),
+    ("duration_minutes", "Длительность"),
+    ("age_rating", "Возрастной рейтинг"),
+    ("mpaa_rating", "Рейтинг MPAA"),
+    ("rating_kp", "Рейтинг Кинопоиска"),
+    ("rating_imdb", "Рейтинг IMDb"),
+    ("premiere_ru", "Премьера в РФ"),
+    ("studios_json", "Студии"),
+    ("box_office_json", "Сборы и бюджет"),
+    ("poster_url", "Постер"),
+    ("backdrop_url", "Фоновое изображение"),
+    ("top250_rank", "Место в Top-250"),
+]
+# Какие ключи записи принадлежат какому разделу (для «своего набора»).
+SECTION_KEYS = {
+    "staff": ["credits"],
+    "facts": ["facts"],
+    "seasons": ["seasons", "episodes"],
+    "similar": ["similar"],
+    "relations": ["similar"],
+    "videos": ["videos"],
+    "awards": ["awards"],
+    "reviews": ["reviews"],
+    "keywords": ["keywords"],
+    "gallery": ["gallery"],
+    "stills": ["images"],
+    "persons": ["persons"],
+    "watch": ["watch"],
+    "studios": [],
+    "box_office": [],
+}
+ALL_SECTION_KEYS = {k for keys in SECTION_KEYS.values() for k in keys}
 FORMAT_HINTS = {
     "sqlite": "Одна база SQLite с таблицами.",
     "sql": "SQL-дамп (CREATE + INSERT).",
@@ -110,90 +200,99 @@ FORMAT_HINTS = {
     "ndjson": "JSON-строки (по одной на запись).",
     "parquet": "Parquet (колоночный формат).",
 }
+EXPORT_SUFFIX = {
+    "sqlite": ".sqlite3", "sql": ".sql", "json": ".json", "ndjson": ".ndjson",
+    "xlsx": ".xlsx", "csv": "", "parquet": "",
+}
 
 
-def _titles(options) -> list[str]:
-    return [title for _, title, _ in options]
+# ------------------------------------------------------------------ утилиты
+class FlowLayout(QLayout):
+    """Раскладка «потоком»: элементы заполняют всю ширину и переносятся."""
+
+    def __init__(self, parent=None, spacing: int = 8):
+        super().__init__(parent)
+        self._items: list = []
+        self.setSpacing(spacing)
+
+    def addItem(self, item):  # noqa: N802
+        self._items.append(item)
+
+    def count(self):
+        return len(self._items)
+
+    def itemAt(self, index):  # noqa: N802
+        return self._items[index] if 0 <= index < len(self._items) else None
+
+    def takeAt(self, index):  # noqa: N802
+        return self._items.pop(index) if 0 <= index < len(self._items) else None
+
+    def expandingDirections(self):  # noqa: N802
+        return Qt.Orientations(0)
+
+    def hasHeightForWidth(self):  # noqa: N802
+        return True
+
+    def heightForWidth(self, width):  # noqa: N802
+        return self._do_layout(QRect(0, 0, width, 0), True)
+
+    def setGeometry(self, rect):  # noqa: N802
+        super().setGeometry(rect)
+        self._do_layout(rect, False)
+
+    def sizeHint(self):  # noqa: N802
+        return self.minimumSize()
+
+    def minimumSize(self):  # noqa: N802
+        size = QSize()
+        for item in self._items:
+            size = size.expandedTo(item.minimumSize())
+        return size
+
+    def _do_layout(self, rect, test_only):
+        x = rect.x()
+        y = rect.y()
+        line_height = 0
+        for item in self._items:
+            widget = item.widget()
+            if widget is None:
+                continue
+            space = self.spacing()
+            next_x = x + widget.sizeHint().width() + space
+            if next_x - space > rect.right() and line_height > 0:
+                x = rect.x()
+                y += line_height + space
+                next_x = x + widget.sizeHint().width() + space
+                line_height = 0
+            if not test_only:
+                item.setGeometry(QRect(QPoint(x, y), widget.sizeHint()))
+            x = next_x
+            line_height = max(line_height, widget.sizeHint().height())
+        return y + line_height - rect.y()
 
 
-def _value_of(options, title: str) -> str:
-    for value, option_title, _ in options:
-        if option_title == title:
-            return value
-    return options[0][0]
+class OptionCombo(QComboBox):
+    """Выпадающий список с подсказкой на каждый вариант."""
 
+    def __init__(self, options):
+        super().__init__()
+        self._options = options
+        for value, title, _hint in options:
+            self.addItem(title, userData=value)
+        self.setMinimumWidth(260)
 
-def _hint_of(options, title: str) -> str:
-    for _, option_title, hint in options:
-        if option_title == title:
-            return hint
-    return ""
+    def value(self) -> str:
+        return self.currentData()
 
-
-class Tooltip:
-    """Короткая всплывающая подсказка (только для не-списковых элементов)."""
-
-    def __init__(self, widget, text: str, delay: int = 300):
-        self.widget = widget
-        self.text = text
-        self.delay = delay
-        self._tip: tk.Toplevel | None = None
-        self._after: str | None = None
-        widget.bind("<Enter>", self._schedule, add="+")
-        widget.bind("<Leave>", self._hide, add="+")
-        widget.bind("<ButtonPress>", self._hide, add="+")
-
-    def _schedule(self, _event=None):
-        self._cancel()
-        self._after = self.widget.after(self.delay, self._show)
-
-    def _cancel(self):
-        if self._after:
-            try:
-                self.widget.after_cancel(self._after)
-            except Exception:  # noqa: BLE001
-                pass
-            self._after = None
-
-    def _show(self):
-        if self._tip is not None or not self.text:
-            return
-        try:
-            x = self.widget.winfo_rootx() + 12
-            y = self.widget.winfo_rooty() + self.widget.winfo_height() + 6
-        except Exception:  # noqa: BLE001
-            return
-        tip = tk.Toplevel(self.widget)
-        tip.overrideredirect(True)
-        tip.attributes("-topmost", True)
-        frame = ctk.CTkFrame(tip, corner_radius=8, fg_color="#0f172a")
-        frame.pack()
-        ctk.CTkLabel(frame, text=self.text, justify="left", wraplength=340,
-                     text_color="#f1f5f9",
-                     font=ctk.CTkFont(size=12)).pack(padx=12, pady=9)
-        tip.update_idletasks()
-        sw, sh = tip.winfo_screenwidth(), tip.winfo_screenheight()
-        w, h = tip.winfo_width(), tip.winfo_height()
-        if x + w > sw:
-            x = sw - w - 8
-        if y + h > sh:
-            y = self.widget.winfo_rooty() - h - 6
-        tip.geometry(f"+{x}+{y}")
-        self._tip = tip
-
-    def _hide(self, _event=None):
-        self._cancel()
-        if self._tip is not None:
-            try:
-                self._tip.destroy()
-            except Exception:  # noqa: BLE001
-                pass
-            self._tip = None
+    def hint(self) -> str:
+        value = self.currentData()
+        for opt_value, _title, hint in self._options:
+            if opt_value == value:
+                return hint
+        return ""
 
 
 class _StreamToQueue:
-    """Перенаправляет stdout парсера в очередь сообщений GUI."""
-
     def __init__(self, msg_queue: queue.Queue):
         self.msg_queue = msg_queue
 
@@ -206,645 +305,705 @@ class _StreamToQueue:
         pass
 
 
-class ParserApp(ctk.CTk):
+def make_transform(keep_fields, keep_sections=None):
+    """Оставляет выбранные поля карточки и разделы записи."""
+    keys = set(keep_fields)
+    drop: set[str] = set()
+    if keep_sections is not None:
+        allowed: set[str] = set()
+        for section in keep_sections:
+            allowed.update(SECTION_KEYS.get(section, []))
+        drop = ALL_SECTION_KEYS - allowed
+
+    def transform(record: dict) -> dict:
+        film = record.get("film")
+        if isinstance(film, dict):
+            record["film"] = {k: v for k, v in film.items() if k in keys}
+        for key in drop:
+            record.pop(key, None)
+        return record
+    return transform
+
+
+# -------------------------------------------------------------------- окно
+class ParserApp(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.title("R-Parser-Kinopoisk-Dump")
-        self.geometry("1120x820")
-        self.minsize(980, 680)
-        self.configure(fg_color=BG)
+        self.setWindowTitle("R-Parser-Kinopoisk-Dump")
+        self.resize(1120, 820)
+        self.setMinimumSize(900, 620)
 
         self.message_queue: queue.Queue = queue.Queue()
-        self.active_rows: dict[int, str] = {}
-        self.error_rows: list[str] = []
+        self.active_rows: dict[int, int] = {}
+        self.error_rows: list[int] = []
         self.finished_count = 0
         self.error_count = 0
         self.total_count = 0
         self.is_running = False
         self.stop_event = threading.Event()
         self.started_at = 0.0
-        self.worker_thread: threading.Thread | None = None
-        self.status_visible = True
-        self._log_lines = 0
-        self._tooltips: list[Tooltip] = []
+        self._last_counter = 0.0
 
-        self._configure_tree_style()
-        self._build_toolbar()
-        self._build_body()
-        self._build_actionbar()
-        self._build_status_drawer()
-        self.grid_rowconfigure(1, weight=1)
-        self.grid_columnconfigure(0, weight=1)
+        root = QWidget()
+        root.setObjectName("root")
+        self.setCentralWidget(root)
+        layout = QVBoxLayout(root)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
 
-        self._set_source("whole")
+        layout.addWidget(self._build_toolbar())
+
+        body = QWidget()
+        body_layout = QVBoxLayout(body)
+        body_layout.setContentsMargins(12, 10, 12, 8)
+        body_layout.setSpacing(8)
+
+        self.splitter = QSplitter(Qt.Vertical)
+        self.splitter.addWidget(self._build_settings())
+        self.splitter.addWidget(self._build_status())
+        self.splitter.setStretchFactor(0, 1)
+        self.splitter.setStretchFactor(1, 0)
+        body_layout.addWidget(self.splitter, 1)
+        layout.addWidget(body, 1)
+        layout.addWidget(self._build_actionbar())
+
+        self._set_source("range")
+        self._on_data_mode()
         self._on_gzip_change()
         self._on_impersonate_change()
-        self._drain_job = None
-        self._last_counter = 0.0
-        self.after(60, self._drain_queue)
+        self._apply_speed_preset(DEFAULT_SPEED_PRESET)
 
-    def destroy(self):
-        try:
-            if self._drain_job is not None:
-                self.after_cancel(self._drain_job)
-        except Exception:  # noqa: BLE001
-            pass
-        super().destroy()
+        self.timer = QTimer(self)
+        self.timer.timeout.connect(self._drain)
+        self.timer.start(80)
 
-    # ------------------------------------------------------------ оформление
-    def _configure_tree_style(self):
-        style = ttk.Style(self)
-        try:
-            style.theme_use("clam")
-        except Exception:  # noqa: BLE001
-            pass
-        style.configure("Rpkd.Treeview", background=CARD, fieldbackground=CARD,
-                        foreground=TEXT, rowheight=24, borderwidth=0,
-                        font=("Segoe UI", 11))
-        style.configure("Rpkd.Treeview.Heading", background="#eef2f8",
-                        foreground=MUTED, relief="flat",
-                        font=("Segoe UI Semibold", 11))
-        style.map("Rpkd.Treeview", background=[("selected", ACCENT_SOFT)],
-                  foreground=[("selected", TEXT)])
+    # ------------------------------------------------------ верхняя панель
+    def _build_toolbar(self) -> QWidget:
+        bar = QFrame()
+        bar.setObjectName("topbar")
+        bar.setFixedHeight(56)
+        row = QHBoxLayout(bar)
+        row.setContentsMargins(16, 8, 16, 8)
+        title = QLabel("R-Parser · Kinopoisk Dump")
+        title.setObjectName("h1")
+        row.addWidget(title)
+        row.addStretch(1)
+        for text, command in (("Внешние ID", self._dialog_external_ids),
+                              ("Экспорт", self._dialog_export)):
+            button = QPushButton(text)
+            button.clicked.connect(command)
+            row.addWidget(button)
+        return bar
 
-    # ---- строительные блоки ----
-    def _tip(self, widget, text: str):
-        if text:
-            self._tooltips.append(Tooltip(widget, text))
-
-    def _card(self, parent, title: str, subtitle: str = ""):
-        card = ctk.CTkFrame(parent, corner_radius=12, fg_color=CARD,
-                            border_width=1, border_color=BORDER)
-        card.pack(fill="x", pady=(0, 12), padx=2)
-        ctk.CTkLabel(card, text=title, anchor="w", font=FONT_H2,
-                     text_color=TEXT).pack(fill="x", padx=18, pady=(14, 2))
+    def _card(self, parent_layout, title: str, subtitle: str = "") -> QVBoxLayout:
+        card = QFrame()
+        card.setObjectName("card")
+        card.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+        outer = QVBoxLayout(card)
+        outer.setContentsMargins(16, 14, 16, 16)
+        outer.setSpacing(6)
+        title_label = QLabel(title)
+        title_label.setObjectName("cardtitle")
+        outer.addWidget(title_label)
         if subtitle:
-            ctk.CTkLabel(card, text=subtitle, anchor="w", justify="left",
-                         wraplength=840, font=FONT_SM,
-                         text_color=MUTED).pack(fill="x", padx=18)
-        body = ctk.CTkFrame(card, fg_color="transparent")
-        body.pack(fill="x", padx=18, pady=(10, 16))
+            sub = QLabel(subtitle)
+            sub.setObjectName("sub")
+            sub.setWordWrap(True)
+            outer.addWidget(sub)
+        body = QVBoxLayout()
+        body.setSpacing(4)
+        outer.addLayout(body)
+        parent_layout.addWidget(card)
         return body
 
-    def _collapsible_card(self, parent, title: str, subtitle: str, builder):
-        card = ctk.CTkFrame(parent, corner_radius=12, fg_color=CARD,
-                            border_width=1, border_color=BORDER)
-        card.pack(fill="x", pady=(0, 12), padx=2)
-        body = ctk.CTkFrame(card, fg_color="transparent")
-        state = {"open": False, "built": False}
-
-        def toggle():
-            if not state["built"]:
-                builder(body)
-                state["built"] = True
-            if state["open"]:
-                body.pack_forget()
-            else:
-                body.pack(fill="x", padx=18, pady=(0, 16))
-            state["open"] = not state["open"]
-            header.configure(text=("▾  " if state["open"] else "▸  ") + title)
-
-        header = ctk.CTkButton(card, text="▸  " + title, anchor="w",
-                               fg_color="transparent", hover_color="#f1f5fb",
-                               text_color=TEXT, font=FONT_H2, command=toggle)
-        header.pack(fill="x", padx=10, pady=(8, 4))
-        ctk.CTkLabel(card, text=subtitle, anchor="w", justify="left",
-                     wraplength=840, font=FONT_SM, text_color=MUTED).pack(
-            fill="x", padx=18, pady=(0, 4))
-        return card
-
-    def _field(self, parent, label: str, hint: str, default: str = "",
-               width: int = ENTRY_W, label_width: int = LABEL_W,
-               hint_wrap: int = 470):
-        row = ctk.CTkFrame(parent, fg_color="transparent")
-        row.pack(fill="x", pady=4)
-        ctk.CTkLabel(row, text=label, width=label_width, anchor="w",
-                     font=FONT, text_color=TEXT).pack(side="left")
-        entry = ctk.CTkEntry(row, width=width, height=32, border_color=BORDER)
-        entry.insert(0, default)
-        entry.pack(side="left")
-        ctk.CTkLabel(row, text=hint, anchor="w", justify="left",
-                     wraplength=hint_wrap, font=FONT_SM,
-                     text_color=MUTED).pack(side="left", padx=12)
+    def _field(self, layout, label: str, hint: str = "", default: str = "",
+               width: int = 150) -> QLineEdit:
+        row = QHBoxLayout()
+        name = QLabel(label)
+        name.setFixedWidth(LABEL_W)
+        row.addWidget(name)
+        entry = QLineEdit(default)
+        entry.setFixedWidth(width)
+        row.addWidget(entry)
+        if hint:
+            hint_label = QLabel(hint)
+            hint_label.setObjectName("hint")
+            hint_label.setWordWrap(True)
+            row.addWidget(hint_label, 1)
+        else:
+            row.addStretch(1)
+        layout.addLayout(row)
         return entry
 
-    def _dropdown(self, parent, label: str, options, variable, on_change=None,
-                  width: int = MENU_W, label_width: int = LABEL_W,
-                  hint_wrap: int = 520):
-        """Компактный список; подсказка обновляется при выборе варианта."""
-        row = ctk.CTkFrame(parent, fg_color="transparent")
-        row.pack(fill="x", pady=4)
-        ctk.CTkLabel(row, text=label, width=label_width, anchor="w",
-                     font=FONT, text_color=TEXT).pack(side="left")
-        menu = ctk.CTkOptionMenu(
-            row, variable=variable, values=_titles(options), width=width,
-            height=32, fg_color=FIELD_BG, button_color="#dbe3ef",
-            button_hover_color="#cfd9ea", text_color=TEXT,
-            dropdown_fg_color=CARD, dropdown_text_color=TEXT,
-            dropdown_hover_color=ACCENT_SOFT, font=FONT)
-        menu.pack(side="left")
-        hint_label = ctk.CTkLabel(row, text="", anchor="w", justify="left",
-                                  wraplength=hint_wrap, font=FONT_SM,
-                                  text_color=MUTED)
-        hint_label.pack(side="left", padx=12)
+    def _path_field(self, layout, label: str, kind: str = "file",
+                    hint: str = "", width: int = 360) -> QLineEdit:
+        """Поле пути с кнопкой «Обзор…» справа от него."""
+        row = QHBoxLayout()
+        name = QLabel(label)
+        name.setFixedWidth(LABEL_W)
+        row.addWidget(name)
+        entry = QLineEdit()
+        entry.setMinimumWidth(width)
+        row.addWidget(entry, 1)
+        button = QPushButton("Обзор…")
+        button.setFixedWidth(90)
+        button.clicked.connect(lambda: self._browse_into(entry, kind))
+        row.addWidget(button)
+        if hint:
+            hint_label = QLabel(hint)
+            hint_label.setObjectName("hint")
+            row.addWidget(hint_label)
+        layout.addLayout(row)
+        return entry
 
-        def refresh_hint(*_):
-            hint_label.configure(text=_hint_of(options, variable.get()))
+    def _combo(self, layout, label: str, options, on_change=None) -> OptionCombo:
+        row = QHBoxLayout()
+        name = QLabel(label)
+        name.setFixedWidth(LABEL_W)
+        row.addWidget(name)
+        combo = OptionCombo(options)
+        row.addWidget(combo)
+        hint_label = QLabel(combo.hint())
+        hint_label.setObjectName("hint")
+        hint_label.setWordWrap(True)
+        row.addWidget(hint_label, 1)
 
-        def update(*_):
-            refresh_hint()
+        def changed():
+            hint_label.setText(combo.hint())
             if on_change is not None:
                 on_change()
 
-        menu.configure(command=lambda _v: update())
-        refresh_hint()
-        return menu
+        combo.currentIndexChanged.connect(lambda _i: changed())
+        layout.addLayout(row)
+        return combo
 
-    def _switch(self, parent, label: str, variable, hint: str):
-        row = ctk.CTkFrame(parent, fg_color="transparent")
-        row.pack(fill="x", pady=4)
-        ctk.CTkSwitch(row, text=label, variable=variable, onvalue=True,
-                      offvalue=False, progress_color=ACCENT, font=FONT).pack(
-            side="left")
-        ctk.CTkLabel(row, text=hint, anchor="w", justify="left", wraplength=560,
-                     font=FONT_SM, text_color=MUTED).pack(side="left", padx=14)
-        return row
+    def _check(self, layout, label: str, hint: str = "", checked: bool = True,
+               width: int = LABEL_W) -> QCheckBox:
+        row = QHBoxLayout()
+        box = QCheckBox(label)
+        box.setChecked(checked)
+        box.setFixedWidth(width)
+        if hint:
+            box.setToolTip(hint)
+        row.addWidget(box)
+        if hint:
+            hint_label = QLabel(hint)
+            hint_label.setObjectName("hint")
+            hint_label.setWordWrap(True)
+            row.addWidget(hint_label, 1)
+        else:
+            row.addStretch(1)
+        layout.addLayout(row)
+        return box
 
-    # ------------------------------------------------------------ верхняя панель
-    def _build_toolbar(self):
-        bar = ctk.CTkFrame(self, height=58, corner_radius=0, fg_color=CARD)
-        bar.grid(row=0, column=0, sticky="ew")
-        bar.grid_propagate(False)
-        ctk.CTkLabel(bar, text="R-Parser · Kinopoisk Dump", anchor="w",
-                     font=FONT_H, text_color=TEXT).pack(side="left", padx=18)
-        self.status_pill = ctk.CTkLabel(bar, text="готов", corner_radius=12,
-                                        height=28, fg_color=BG, text_color=MUTED,
-                                        font=FONT_SM)
-        self.status_pill.pack(side="right", padx=16)
-        for text, cmd in (("Статус", self._toggle_status),
-                          ("Внешние ID", self._dialog_external_ids),
-                          ("Экспорт", self._dialog_export)):
-            ctk.CTkButton(bar, text=text, width=110, height=34, corner_radius=9,
-                          fg_color=BG, hover_color="#e2e8f0", text_color=TEXT,
-                          font=FONT_SM, command=cmd).pack(side="right", padx=5)
+    # ------------------------------------------------------ правая часть
+    def _build_settings(self) -> QScrollArea:
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        inner = QWidget()
+        scroll.setWidget(inner)
+        layout = QVBoxLayout(inner)
+        layout.setContentsMargins(2, 2, 8, 2)
+        layout.setSpacing(12)
+        layout.setAlignment(Qt.AlignTop)
+        self._card_collect(layout)
+        self._card_data(layout)
+        self._card_speed(layout)
+        self._card_output(layout)
+        self._card_advanced(layout)
+        return scroll
 
-    # ------------------------------------------------------------ экран настроек
-    def _build_body(self):
-        self.page = ctk.CTkScrollableFrame(self, corner_radius=0, fg_color=BG,
-                                           scrollbar_button_color="#c3ccdb",
-                                           scrollbar_button_hover_color="#9fb0c9")
-        self.page.grid(row=1, column=0, sticky="nsew", padx=12, pady=(10, 6))
-        self._card_collect(self.page)
-        self._card_sections(self.page)
-        self._card_speed(self.page)
-        self._card_output(self.page)
-        self._collapsible_card(
-            self.page, "Дополнительно: лимиты и производительность",
-            "Тонкая настройка объёма. По умолчанию всё максимально полно; "
-            "менять стоит только при нехватке ресурсов.", self._card_advanced)
-
-    # ---- 1. что собирать ----
-    def _card_collect(self, parent):
+    # ---- 1. какие тайтлы ----
+    def _card_collect(self, layout):
         body = self._card(
-            parent, "Какие тайтлы собирать",
-            "Здесь задаётся только список kp_id (какие тайтлы обойти). "
-            "Все данные о каждом тайтле берутся с сайта Кинопоиска.")
-        self.source_var = tk.StringVar(value="Весь каталог Кинопоиска")
-        self._dropdown(body, "Список тайтлов", SOURCE_OPTIONS, self.source_var,
-                       on_change=self._on_source_change)
-        self.source_holder = ctk.CTkFrame(body, fg_color="transparent")
-        self.source_holder.pack(fill="x", pady=(6, 0))
-        self._source_builders = {
-            "whole": self._source_whole,
-            "db_part": self._source_db_part,
+            layout, "Какие тайтлы собирать",
+            "Задаётся только список kp_id. Все данные о тайтлах берутся с сайта "
+            "Кинопоиска.")
+        self.source_combo = self._combo(body, "Список тайтлов", SOURCE_OPTIONS,
+                                        on_change=self._on_source)
+        self.source_holder = QWidget()
+        holder_layout = QVBoxLayout(self.source_holder)
+        holder_layout.setContentsMargins(0, 4, 0, 0)
+        holder_layout.setSpacing(4)
+        body.addWidget(self.source_holder)
+        self._source_current: QWidget | None = None
+
+    def _clear_layout(self, layout):
+        while layout.count():
+            item = layout.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                widget.deleteLater()
+            elif item.layout() is not None:
+                self._clear_layout(item.layout())
+
+    def _on_source(self):
+        layout = self.source_holder.layout()
+        self._clear_layout(layout)
+        key = self.source_combo.value()
+        builder = {
+            "range": self._source_range,
             "custom": self._source_custom,
             "search": self._source_search,
             "collection": self._source_collection,
             "catalog_filter": self._source_catalog,
             "random": self._source_random,
-        }
-        self._source_frame: ctk.CTkFrame | None = None
-
-    def _on_source_change(self):
-        if not hasattr(self, "source_holder"):
-            return
-        if self._source_frame is not None:
-            self._source_frame.destroy()
-            self._source_frame = None
-        key = _value_of(SOURCE_OPTIONS, self.source_var.get())
-        builder = self._source_builders.get(key)
+            "db": self._source_db,
+        }.get(key)
         if builder is not None:
-            self._source_frame = builder(self.source_holder)
-            self._source_frame.pack(fill="x")
+            builder(layout)
 
-    def _source_whole(self, parent):
-        frame = ctk.CTkFrame(parent, fg_color="transparent")
-        self.whole_db_entry = self._field(
-            frame, "База каталога", "SQLite-файл со списком всех kp_id.",
-            "", width=380, label_width=200)
-        ctk.CTkButton(frame, text="Обзор…", width=90, height=30, corner_radius=8,
-                      fg_color=BG, hover_color="#e2e8f0", text_color=TEXT,
-                      command=lambda: self._pick_file_into(self.whole_db_entry)
-                      ).pack(anchor="w", padx=(200, 0), pady=(0, 4))
-        return frame
+    def _source_range(self, layout):
+        row = QHBoxLayout()
+        label = QLabel("Диапазон kp_id")
+        label.setFixedWidth(LABEL_W)
+        row.addWidget(label)
+        self.range_from_entry = QLineEdit()
+        self.range_from_entry.setPlaceholderText("от 1")
+        self.range_from_entry.setFixedWidth(140)
+        row.addWidget(self.range_from_entry)
+        row.addWidget(QLabel("—"))
+        self.range_to_entry = QLineEdit()
+        self.range_to_entry.setPlaceholderText("до, напр. 100")
+        self.range_to_entry.setFixedWidth(140)
+        row.addWidget(self.range_to_entry)
+        hint = QLabel("Для теста укажите 1–100; для всего каталога — большой "
+                      "диапазон. Ненайденные ID помечаются как not_found.")
+        hint.setObjectName("hint")
+        hint.setWordWrap(True)
+        row.addWidget(hint, 1)
+        layout.addLayout(row)
 
-    def _source_db_part(self, parent):
-        frame = ctk.CTkFrame(parent, fg_color="transparent")
-        self.part_db_entry = self._field(
-            frame, "База каталога", "SQLite-файл со списком kp_id.",
-            "", width=380, label_width=200)
-        ctk.CTkButton(frame, text="Обзор…", width=90, height=30, corner_radius=8,
-                      fg_color=BG, hover_color="#e2e8f0", text_color=TEXT,
-                      command=lambda: self._pick_file_into(self.part_db_entry)
-                      ).pack(anchor="w", padx=(200, 0), pady=(0, 4))
-        self.part_limit_entry = self._field(
-            frame, "Сколько взять", "Число тайтлов из базы.",
-            "500", width=ENTRY_W, label_width=200)
-        self.part_offset_entry = self._field(
-            frame, "Смещение", "Пропустить первые N тайтлов.",
-            "0", width=ENTRY_W, label_width=200)
-        return frame
-
-    def _source_custom(self, parent):
-        frame = ctk.CTkFrame(parent, fg_color="transparent")
+    def _source_custom(self, layout):
         self.manual_ids_entry = self._field(
-            frame, "kp_id через запятую", "Например: 301, 435, 1448.",
-            "", width=430, label_width=200)
-        self.ids_file_entry = self._field(
-            frame, "…или файл со списком", "Текстовый список ID или JSONL.",
-            "", width=430, label_width=200)
-        ctk.CTkButton(frame, text="Обзор…", width=90, height=30, corner_radius=8,
-                      fg_color=BG, hover_color="#e2e8f0", text_color=TEXT,
-                      command=lambda: self._pick_file_into(self.ids_file_entry)
-                      ).pack(anchor="w", padx=(200, 0), pady=(0, 4))
-        return frame
+            layout, "kp_id через запятую", "Например: 301, 435, 1448.", "")
+        self.ids_file_entry = self._path_field(
+            layout, "…или файл со списком", kind="file",
+            hint="txt (по одному kp_id в строке) или JSONL.", width=360)
 
-    def _source_search(self, parent):
-        frame = ctk.CTkFrame(parent, fg_color="transparent")
-        self.search_query_entry = self._field(
-            frame, "Поисковый запрос", "Например: матрица.",
-            "", width=430, label_width=200)
-        return frame
+    def _source_search(self, layout):
+        self.search_query_entry = self._field(layout, "Поисковый запрос",
+                                              "Например: матрица.", "")
 
-    def _source_collection(self, parent):
-        frame = ctk.CTkFrame(parent, fg_color="transparent")
-        self.collection_var = tk.StringVar(value=COLLECTION_OPTIONS[0][1])
-        self._dropdown(frame, "Подборка", COLLECTION_OPTIONS, self.collection_var,
-                       width=240, label_width=200)
-        return frame
+    def _source_collection(self, layout):
+        self.collection_combo = self._combo(layout, "Подборка",
+                                            COLLECTION_OPTIONS)
 
-    def _source_catalog(self, parent):
-        frame = ctk.CTkFrame(parent, fg_color="transparent")
+    def _source_catalog(self, layout):
         self.catalog_genres_entry = self._field(
-            frame, "Жанры", "id или названия через запятую.",
-            "", width=300, label_width=200)
+            layout, "Жанры", "id или названия через запятую.", "", width=280)
         self.catalog_country_entry = self._field(
-            frame, "Страна", "Название или id страны.", "",
-            width=220, label_width=200)
+            layout, "Страна", "Название или id страны.", "", width=200)
+        self.catalog_year_row = None
         self.catalog_year_from_entry = self._field(
-            frame, "Год от", "Пусто — без ограничения.", "",
-            width=90, label_width=200)
+            layout, "Год от", "Пусто — без ограничения.", "", width=90)
         self.catalog_year_to_entry = self._field(
-            frame, "Год до", "Пусто — без ограничения.", "",
-            width=90, label_width=200)
+            layout, "Год до", "Пусто — без ограничения.", "", width=90)
         self.catalog_limit_entry = self._field(
-            frame, "Сколько результатов", "Ограничение выдачи каталога.",
-            "100", width=ENTRY_W, label_width=200)
-        return frame
+            layout, "Сколько результатов", "Ограничение выдачи.", "100")
 
-    def _source_random(self, parent):
-        frame = ctk.CTkFrame(parent, fg_color="transparent")
-        self.random_count_entry = self._field(
-            frame, "Сколько случайных", "Из базы, а если её нет — из Top-250.",
-            "10", width=ENTRY_W, label_width=200)
-        return frame
+    def _source_random(self, layout):
+        self.random_count_entry = self._field(layout, "Сколько случайных",
+                                              "Из Top-250.", "10", width=90)
 
-    # ---- 2. разделы (сеткой) ----
-    def _card_sections(self, parent):
-        body = self._card(parent, "Разделы данных",
-                          "Что именно собирать по каждому тайтлу "
-                          "(наведите курсор на пункт — увидите пояснение).")
-        grid = ctk.CTkFrame(body, fg_color="transparent")
-        grid.pack(anchor="w")
-        self.section_vars: dict[str, tk.BooleanVar] = {}
-        columns = 4
-        for index, key in enumerate(ALL_SECTIONS):
-            var = tk.BooleanVar(value=True)
-            self.section_vars[key] = var
-            box = ctk.CTkCheckBox(grid, text=SECTION_TITLES.get(key, key),
-                                  variable=var, onvalue=True, offvalue=False,
-                                  fg_color=ACCENT, font=FONT)
-            box.grid(row=index // columns, column=index % columns, sticky="w",
-                     padx=(0, 34), pady=4)
-            self._tip(box, SECTION_HINTS.get(key, ""))
-        buttons = ctk.CTkFrame(body, fg_color="transparent")
-        buttons.pack(anchor="w", pady=(8, 0))
+    def _source_db(self, layout):
+        self.db_path_entry = self._path_field(
+            layout, "База SQLite", kind="file",
+            hint="Файл .sqlite3 со списком kp_id (таблица kp_films).", width=360)
+        self.db_limit_entry = self._field(layout, "Сколько", "0 — все.", "100",
+                                          width=90)
+        self.db_offset_entry = self._field(layout, "Смещение", "Пропустить N.",
+                                           "0", width=90)
+
+    # ---- 2. данные ----
+    def _card_data(self, layout):
+        body = self._card(
+            layout, "Разделы и поля данных",
+            "Что сохранять по каждому тайтлу. «Свой набор» — точный выбор "
+            "разделов и полей карточки.")
+        self.data_mode_combo = self._combo(body, "Что сохранять", DATA_MODES,
+                                           on_change=self._on_data_mode)
+        self.data_holder = QWidget()
+        self.data_holder_layout = QVBoxLayout(self.data_holder)
+        self.data_holder_layout.setContentsMargins(0, 4, 0, 0)
+        self.data_holder_layout.setSpacing(6)
+        body.addWidget(self.data_holder)
+
+    def _on_data_mode(self):
+        layout = self.data_holder_layout
+        self._clear_layout(layout)
+        mode = self.data_mode_combo.value()
+        if mode != "custom":
+            return
+        sections_label = QLabel("Разделы")
+        sections_label.setObjectName("cardtitle")
+        layout.addWidget(sections_label)
+        sections_box = QWidget()
+        sections_flow = FlowLayout(sections_box, spacing=10)
+        self.section_boxes: dict[str, QCheckBox] = {}
+        for key in ALL_SECTIONS:
+            box = QCheckBox(SECTION_TITLES.get(key, key))
+            box.setChecked(True)
+            box.setToolTip(SECTION_HINTS.get(key, ""))
+            self.section_boxes[key] = box
+            sections_flow.addWidget(box)
+        layout.addWidget(sections_box)
+        row = QHBoxLayout()
         for text, value in (("Выбрать все", True), ("Снять все", False)):
-            ctk.CTkButton(buttons, text=text, width=110, height=30,
-                          corner_radius=8, fg_color=BG, hover_color="#e2e8f0",
-                          text_color=TEXT, font=FONT_SM,
-                          command=lambda v=value: [x.set(v)
-                                                   for x in self.section_vars.values()]
-                          ).pack(side="left", padx=(0, 8))
+            button = QPushButton(text)
+            button.setFixedWidth(120)
+            button.clicked.connect(lambda _c=False, v=value:
+                                   [b.setChecked(v)
+                                    for b in self.section_boxes.values()])
+            row.addWidget(button)
+        row.addStretch(1)
+        layout.addLayout(row)
 
-    # ---- 3. скорость (компактно) ----
-    def _card_speed(self, parent):
-        body = self._card(parent, "Скорость",
-                          "Выберите шаблон — он подставит значения ниже. "
-                          "Дальше можно поправить вручную.")
-        self.speed_var = tk.StringVar(value=DEFAULT_SPEED_PRESET)
-        self._dropdown(
+        fields_label = QLabel("Поля карточки")
+        fields_label.setObjectName("cardtitle")
+        layout.addWidget(fields_label)
+        fields_box = QWidget()
+        fields_flow = FlowLayout(fields_box, spacing=10)
+        self.field_boxes: dict[str, QCheckBox] = {}
+        for key, label in FILM_FIELD_OPTIONS:
+            box = QCheckBox(label)
+            box.setChecked(True)
+            self.field_boxes[key] = box
+            fields_flow.addWidget(box)
+        layout.addWidget(fields_box)
+        row2 = QHBoxLayout()
+        for text, value in (("Выбрать все", True), ("Снять все", False)):
+            button = QPushButton(text)
+            button.setFixedWidth(120)
+            button.clicked.connect(lambda _c=False, v=value:
+                                   [b.setChecked(v)
+                                    for b in self.field_boxes.values()])
+            row2.addWidget(button)
+        row2.addStretch(1)
+        layout.addLayout(row2)
+
+    # ---- 3. скорость ----
+    def _card_speed(self, layout):
+        body = self._card(layout, "Скорость",
+                          "Шаблон подставит значения ниже; их можно поправить.")
+        self.speed_combo = self._combo(
             body, "Шаблон",
             [(name, name, preset["hint"].replace("\n", " "))
              for name, preset in SPEED_PRESETS.items()],
-            self.speed_var,
-            on_change=lambda: self._apply_speed_preset(self.speed_var.get()))
-        self.max_rps_entry = self._field(
-            body, "Потолок запросов/с", "Верхний предел скорости.", "8")
-        self.min_rps_entry = self._field(
-            body, "Нижний предел запросов/с", "Ниже не опускается.", "2")
-        self.parallel_entry = self._field(
-            body, "Одновременных тайтлов", "Больше — быстрее, выше нагрузка.", "8")
-        self.burst_entry = self._field(
-            body, "Стартовый разгон", "Запросов на старте.", "4")
-        self.retries_entry = self._field(
-            body, "Повторов при ошибке", "Сколько раз повторять запрос.", "3")
-        self.adaptive_var = tk.BooleanVar(value=True)
-        self._switch(body, "Адаптивная скорость (AIMD)", self.adaptive_var,
-                     "Сама снижает лимит при 429/403 и восстанавливает позже.")
-        self.transport_var = tk.StringVar(value="curl")
-        self._dropdown(body, "Транспорт", TRANSPORT_OPTIONS, self.transport_var)
-        self.impersonate_var = tk.StringVar(value="Chrome")
-        self._dropdown(body, "Профиль браузера", IMPERSONATE_OPTIONS,
-                       self.impersonate_var,
-                       on_change=self._on_impersonate_change)
-        self.impersonate_custom_entry = self._field(
-            body, "Свой профиль", "Точное имя профиля curl_cffi.", "",
-            width=220)
-        self.impersonate_custom_row = self.impersonate_custom_entry.master
-        self._apply_speed_preset(DEFAULT_SPEED_PRESET)
+            on_change=lambda: self._apply_speed_preset(self.speed_combo.value()))
+        self.max_rps_entry = self._field(body, "Потолок запросов/с",
+                                         "Верхний предел.", "8", width=100)
+        self.min_rps_entry = self._field(body, "Нижний предел",
+                                         "Ниже не опускается.", "2", width=100)
+        self.parallel_entry = self._field(body, "Одновременных тайтлов",
+                                          "Больше — быстрее.", "8", width=100)
+        self.burst_entry = self._field(body, "Стартовый разгон",
+                                       "Запросов на старте.", "4", width=100)
+        self.retries_entry = self._field(body, "Повторов при ошибке",
+                                         "Сколько раз повторять.", "3", width=100)
+        self.adaptive_box = self._check(
+            body, "Адаптивная скорость (AIMD)", "", True, width=LABEL_W)
+        self.transport_combo = self._combo(body, "Транспорт", TRANSPORT_OPTIONS)
+        self.impersonate_combo = self._combo(body, "Профиль браузера",
+                                             IMPERSONATE_OPTIONS,
+                                             on_change=self._on_impersonate_change)
+        self.impersonate_row = QHBoxLayout()
+        imp_name = QLabel("Свой профиль")
+        imp_name.setFixedWidth(LABEL_W)
+        self.impersonate_custom_entry = QLineEdit()
+        self.impersonate_custom_entry.setFixedWidth(200)
+        self.impersonate_row.addWidget(imp_name)
+        self.impersonate_row.addWidget(self.impersonate_custom_entry)
+        self.impersonate_row.addStretch(1)
+        body.addLayout(self.impersonate_row)
 
     def _apply_speed_preset(self, name: str):
         preset = SPEED_PRESETS.get(name)
         if preset is None:
             return
-        for entry, value in ((self.max_rps_entry, preset["max_rps"]),
-                             (self.min_rps_entry, preset["min_rps"]),
-                             (self.parallel_entry, preset["parallel"]),
-                             (self.burst_entry, preset["burst"])):
-            entry.delete(0, "end")
-            entry.insert(0, str(value))
-        self.adaptive_var.set(preset["adaptive"])
+        self.max_rps_entry.setText(str(preset["max_rps"]))
+        self.min_rps_entry.setText(str(preset["min_rps"]))
+        self.parallel_entry.setText(str(preset["parallel"]))
+        self.burst_entry.setText(str(preset["burst"]))
+        self.adaptive_box.setChecked(preset["adaptive"])
 
     def _on_impersonate_change(self):
-        if not hasattr(self, "impersonate_custom_row"):
-            return
-        if _value_of(IMPERSONATE_OPTIONS, self.impersonate_var.get()) == "custom":
-            self.impersonate_custom_row.pack(fill="x", pady=4)
-        else:
-            self.impersonate_custom_row.pack_forget()
+        custom = self.impersonate_combo.value() == "custom"
+        for i in range(self.impersonate_row.count()):
+            widget = self.impersonate_row.itemAt(i).widget()
+            if widget is not None:
+                widget.setVisible(custom)
 
     # ---- 4. вывод ----
-    def _card_output(self, parent):
-        body = self._card(parent, "Вывод", "Куда и в каком виде сохранять данные.")
-        self.output_dir_entry = self._field(
-            body, "Папка", "Куда сохранять файл вывода.", "dump", width=380)
-        ctk.CTkButton(body, text="Обзор…", width=90, height=30, corner_radius=8,
-                      fg_color=BG, hover_color="#e2e8f0", text_color=TEXT,
-                      command=lambda: self._pick_dir_into(self.output_dir_entry)
-                      ).pack(anchor="w", padx=(320, 0), pady=(0, 4))
+    def _card_output(self, layout):
+        body = self._card(layout, "Вывод", "Куда сохранять данные.")
+        self.output_dir_entry = self._path_field(
+            body, "Папка", kind="dir", hint="", width=360)
         self.output_name_entry = self._field(
-            body, "Имя файла", "Например: kinopoisk.jsonl.",
-            "kinopoisk.jsonl", width=280)
+            body, "Имя файла", "Например: kinopoisk.jsonl", "", width=280)
         self.shard_lines_entry = self._field(
-            body, "Строк в части", "0 — не резать; иначе разбить на части.", "0")
-        self.gzip_var = tk.BooleanVar(value=False)
-        self._switch(body, "Сжимать gzip", self.gzip_var,
-                     "Экономит место, добавляет *.gz к имени файла.")
-        self.gzip_level_entry = self._field(
-            body, "Уровень gzip (0-9)", "6 — баланс размера и скорости.", "6",
-            width=90)
-        self.gzip_level_row = self.gzip_level_entry.master
+            body, "Строк в части", "0 — не резать.", "0", width=100)
+        self.gzip_box = self._check(body, "Сжимать gzip",
+                                    "Добавляет *.gz к имени файла.", False)
+        self.gzip_level_row = QHBoxLayout()
+        gz_name = QLabel("Уровень gzip (0-9)")
+        gz_name.setFixedWidth(LABEL_W)
+        self.gzip_level_entry = QLineEdit("6")
+        self.gzip_level_entry.setFixedWidth(80)
+        self.gzip_level_row.addWidget(gz_name)
+        self.gzip_level_row.addWidget(self.gzip_level_entry)
+        self.gzip_level_row.addStretch(1)
+        body.addLayout(self.gzip_level_row)
+        self.gzip_box.stateChanged.connect(lambda _s: self._on_gzip_change())
 
     def _on_gzip_change(self):
-        if not hasattr(self, "gzip_level_row"):
-            return
-        if self.gzip_var.get():
-            self.gzip_level_row.pack(fill="x", pady=4)
-        else:
-            self.gzip_level_row.pack_forget()
+        self._set_layout_visible(self.gzip_level_row, self.gzip_box.isChecked())
+
+    def _set_layout_visible(self, layout, visible: bool):
+        for i in range(layout.count()):
+            widget = layout.itemAt(i).widget()
+            if widget is not None:
+                widget.setVisible(visible)
 
     # ---- 5. дополнительно ----
-    def _card_advanced(self, body):
-        self.persons_limit_entry = self._field(
-            body, "Профилей персон на тайтл", "0 — все персоны из титров.", "0")
-        self.gallery_pages_entry = self._field(
-            body, "Страниц на тип изображений", "0 — все страницы галереи.", "1")
-        self.reviews_limit_entry = self._field(
-            body, "Рецензий на тайтл", "0 — не собирать рецензии.", "20")
-        self.gql_rps_entry = self._field(
-            body, "Лимит GraphQL/с", "0 — без ограничения.", "0")
-        self.person_cache_ttl_entry = self._field(
-            body, "Срок кэша персон, дней", "0 — кэш не устаревает.", "30")
-        self.person_cache_path_entry = self._field(
-            body, "Файл кэша персон", "Общий кэш ускоряет повторные сборы.",
-            "person_cache.jsonl", width=280)
-        self.person_cache_var = tk.BooleanVar(value=True)
-        self._switch(body, "Использовать кэш персон", self.person_cache_var,
-                     "Одна и та же персона не скачивается повторно.")
-        self.filmography_full_var = tk.BooleanVar(value=False)
-        self._switch(body, "Полная фильмография персон", self.filmography_full_var,
-                     "Много запросов; включайте только при необходимости.")
-        self.filmography_pages_entry = self._field(
-            body, "Страниц на роль", "0 — все (при полной фильмографии).", "0")
+    def _card_advanced(self, layout):
+        body = self._card(layout, "Дополнительно",
+                          "Лимиты объёма. По умолчанию всё максимально полно.")
+        self.persons_limit_entry = self._field(body, "Профилей персон",
+                                               "0 — все.", "0", width=100)
+        self.gallery_pages_entry = self._field(body, "Страниц галереи",
+                                               "0 — все.", "1", width=100)
+        self.reviews_limit_entry = self._field(body, "Рецензий",
+                                               "0 — не собирать.", "20", width=100)
+        self.gql_rps_entry = self._field(body, "Лимит GraphQL/с",
+                                         "0 — без лимита.", "0", width=100)
+        self.person_cache_ttl_entry = self._field(body, "Срок кэша персон, дней",
+                                                  "0 — не устаревает.", "30",
+                                                  width=100)
+        self.person_cache_path_entry = self._path_field(
+            body, "Файл кэша персон", kind="file", width=280)
+        self.person_cache_box = self._check(body, "Кэш персон",
+                                            "Ускоряет повторные сборы.", True)
+        self.filmography_full_box = self._check(body, "Полная фильмография", "", False)
+        self.filmography_pages_entry = self._field(body, "Страниц на роль",
+                                                   "0 — все.", "0", width=100)
 
-    # ------------------------------------------------------------ нижняя панель
-    def _build_actionbar(self):
-        bar = ctk.CTkFrame(self, corner_radius=12, fg_color=CARD,
-                           border_width=1, border_color=BORDER)
-        bar.grid(row=2, column=0, sticky="ew", padx=12, pady=(0, 6))
-        inner = ctk.CTkFrame(bar, fg_color="transparent")
-        inner.pack(fill="x", padx=16, pady=12)
-        self.start_button = ctk.CTkButton(
-            inner, text="▶  Старт", width=130, height=40, corner_radius=10,
-            fg_color=ACCENT, hover_color=ACCENT_HOVER, font=FONT_B,
-            command=self._start)
-        self.start_button.pack(side="left")
-        self.stop_button = ctk.CTkButton(
-            inner, text="■  Стоп", width=110, height=40, corner_radius=10,
-            fg_color=BG, hover_color="#e2e8f0", text_color=TEXT,
-            state="disabled", command=self._stop_run)
-        self.stop_button.pack(side="left", padx=10)
-        self.progress = ctk.CTkProgressBar(inner, height=12, progress_color=ACCENT,
-                                           fg_color="#dbe3ef")
-        self.progress.set(0)
-        self.progress.pack(side="left", fill="x", expand=True, padx=16)
-        self.counter_label = ctk.CTkLabel(inner, text="готов", width=230,
-                                          anchor="e", font=FONT_B, text_color=TEXT)
-        self.counter_label.pack(side="right")
+    # ------------------------------------------------------ статус
+    def _build_status(self) -> QWidget:
+        card = QFrame()
+        card.setObjectName("card")
+        outer = QVBoxLayout(card)
+        outer.setContentsMargins(16, 8, 16, 12)
+        outer.setSpacing(6)
+        header = QHBoxLayout()
+        title = QLabel("Статус тайтлов")
+        title.setObjectName("cardtitle")
+        header.addWidget(title)
+        header.addStretch(1)
+        self.status_subtitle = QLabel("")
+        self.status_subtitle.setObjectName("sub")
+        header.addWidget(self.status_subtitle)
+        self.status_toggle = QToolButton()
+        self.status_toggle.setText("▾")
+        self.status_toggle.setStyleSheet("QToolButton{border:none;padding:2px 8px;}")
+        self.status_toggle.clicked.connect(self._toggle_status)
+        header.addWidget(self.status_toggle)
+        outer.addLayout(header)
 
-    def _build_status_drawer(self):
-        drawer = ctk.CTkFrame(self, corner_radius=12, fg_color=CARD,
-                              border_width=1, border_color=BORDER)
-        drawer.grid(row=3, column=0, sticky="ew", padx=12, pady=(0, 12))
-        self.status_drawer = drawer
-        head = ctk.CTkFrame(drawer, fg_color="transparent")
-        head.pack(fill="x", padx=16, pady=(10, 4))
-        ctk.CTkLabel(head, text="Статус тайтлов", anchor="w", font=FONT_H2,
-                     text_color=TEXT).pack(side="left")
-        self.drawer_subtitle = ctk.CTkLabel(head, text="ожидание", anchor="e",
-                                            font=FONT_SM, text_color=MUTED)
-        self.drawer_subtitle.pack(side="right")
-        table = ctk.CTkFrame(drawer, fg_color="transparent")
-        table.pack(fill="both", expand=True, padx=16, pady=(0, 6))
-        columns = ("kp_id", "title", "stage")
-        self.tree = ttk.Treeview(table, columns=columns, show="headings",
-                                 height=7, style="Rpkd.Treeview")
-        for col, head_text, width in (("kp_id", "kp_id", 110),
-                                      ("title", "Название", 560),
-                                      ("stage", "Стадия", 300)):
-            self.tree.heading(col, text=head_text)
-            self.tree.column(col, width=width, anchor="w")
-        self.tree.tag_configure("error", foreground=DANGER)
-        scroll = ttk.Scrollbar(table, orient="vertical", command=self.tree.yview)
-        self.tree.configure(yscrollcommand=scroll.set)
-        self.tree.pack(side="left", fill="both", expand=True)
-        scroll.pack(side="right", fill="y")
-        self.log_box = ctk.CTkTextbox(drawer, height=68, corner_radius=8,
-                                      fg_color="#f7f9fc", text_color=MUTED,
-                                      font=ctk.CTkFont(family="Consolas", size=11))
-        self.log_box.pack(fill="x", padx=16, pady=(0, 12))
-        self.log_box.configure(state="disabled")
+        self.status_body = QWidget()
+        body_layout = QVBoxLayout(self.status_body)
+        body_layout.setContentsMargins(0, 0, 0, 0)
+        body_layout.setSpacing(6)
+        self.table = QTableWidget(0, 3)
+        self.table.setHorizontalHeaderLabels(["kp_id", "Название", "Стадия"])
+        self.table.verticalHeader().setVisible(False)
+        self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.table.setSelectionMode(QAbstractItemView.NoSelection)
+        header_view = self.table.horizontalHeader()
+        header_view.setSectionResizeMode(0, QHeaderView.Fixed)
+        header_view.setSectionResizeMode(1, QHeaderView.Stretch)
+        header_view.setSectionResizeMode(2, QHeaderView.Fixed)
+        self.table.setColumnWidth(0, 110)
+        self.table.setColumnWidth(2, 300)
+        self.table.setMinimumHeight(150)
+        body_layout.addWidget(self.table, 1)
+        self.log_box = QPlainTextEdit()
+        self.log_box.setReadOnly(True)
+        self.log_box.setMaximumBlockCount(LOG_MAX_LINES)
+        self.log_box.setFixedHeight(70)
+        body_layout.addWidget(self.log_box)
+        outer.addWidget(self.status_body, 1)
+        return card
 
-    # ------------------------------------------------------------ вспомогательное
-    def _pick_file_into(self, entry):
-        path = filedialog.askopenfilename()
+    def _toggle_status(self):
+        visible = not self.status_body.isVisible()
+        self.status_body.setVisible(visible)
+        self.status_toggle.setText("▾" if visible else "▸")
+
+    # ------------------------------------------------------ нижняя панель
+    def _build_actionbar(self) -> QWidget:
+        container = QWidget()
+        container_layout = QVBoxLayout(container)
+        container_layout.setContentsMargins(12, 0, 12, 12)
+        bar = QFrame()
+        bar.setObjectName("actionbar")
+        row = QHBoxLayout(bar)
+        row.setContentsMargins(14, 10, 14, 10)
+        self.start_button = QPushButton("▶  Старт")
+        self.start_button.setObjectName("primary")
+        self.start_button.setFixedWidth(130)
+        self.start_button.clicked.connect(self._start)
+        row.addWidget(self.start_button)
+        self.stop_button = QPushButton("■  Стоп")
+        self.stop_button.setFixedWidth(110)
+        self.stop_button.setEnabled(False)
+        self.stop_button.clicked.connect(self._stop_run)
+        row.addWidget(self.stop_button)
+        self.progress = QProgressBar()
+        self.progress.setTextVisible(False)
+        self.progress.setRange(0, 1)
+        self.progress.setValue(0)
+        row.addWidget(self.progress, 1)
+        self.counter_label = QLabel("")
+        self.counter_label.setMinimumWidth(220)
+        self.counter_label.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        row.addWidget(self.counter_label)
+        container_layout.addWidget(bar)
+        return container
+
+    # ------------------------------------------------------ вспомогательное
+    def _browse_into(self, entry: QLineEdit, kind: str):
+        if kind == "dir":
+            path = QFileDialog.getExistingDirectory(self, "Выберите папку")
+        else:
+            path, _ = QFileDialog.getOpenFileName(self, "Выберите файл")
         if path:
-            entry.delete(0, "end")
-            entry.insert(0, path)
-
-    def _pick_dir_into(self, entry):
-        path = filedialog.askdirectory()
-        if path:
-            entry.delete(0, "end")
-            entry.insert(0, path)
+            entry.setText(path)
 
     @staticmethod
     def _number(entry, default, cast=float):
         try:
-            return cast(entry.get().strip())
+            return cast(entry.text().strip())
         except Exception:  # noqa: BLE001
             return default
 
-    def _safe_entry(self, name: str, default, cast=float):
-        entry = getattr(self, name, None)
-        if entry is None:
-            return cast(default)
-        return self._number(entry, default, cast)
-
-    def _safe_var(self, name: str, default: bool) -> bool:
-        var = getattr(self, name, None)
-        return bool(var.get()) if var is not None else default
-
-    def _toggle_status(self):
-        if self.status_visible:
-            self.status_drawer.grid_remove()
-        else:
-            self.status_drawer.grid()
-        self.status_visible = not self.status_visible
-
     def _set_source(self, key: str):
-        self.source_var.set(dict((k, t) for k, t, _ in SOURCE_OPTIONS)[key])
-        self._on_source_change()
+        for i in range(self.source_combo.count()):
+            if self.source_combo.itemData(i) == key:
+                self.source_combo.setCurrentIndex(i)
+                break
+        self._on_source()
 
     def _collect_source_params(self) -> dict:
-        key = _value_of(SOURCE_OPTIONS, self.source_var.get())
-        if key == "whole":
-            return {"mode": "db", "db": self.whole_db_entry.get(), "limit": 0,
-                    "offset": 0}
-        if key == "db_part":
-            return {"mode": "db", "db": self.part_db_entry.get(),
-                    "limit": int(self._number(self.part_limit_entry, 500, int)),
-                    "offset": int(self._number(self.part_offset_entry, 0, int))}
+        key = self.source_combo.value()
+        if key == "range":
+            start = self.range_from_entry.text().strip() or "1"
+            end = self.range_to_entry.text().strip()
+            return {"mode": "range", "start": start, "end": end}
         if key == "custom":
-            manual = self.manual_ids_entry.get().strip()
+            manual = self.manual_ids_entry.text().strip()
             if manual:
                 return {"mode": "manual", "ids": manual}
-            return {"mode": "file", "file": self.ids_file_entry.get()}
+            return {"mode": "file", "file": self.ids_file_entry.text()}
         if key == "search":
-            return {"mode": "search", "query": self.search_query_entry.get()}
+            return {"mode": "search", "query": self.search_query_entry.text()}
         if key == "collection":
-            return {"mode": "list",
-                    "list": _value_of(COLLECTION_OPTIONS, self.collection_var.get())}
+            return {"mode": "list", "list": self.collection_combo.value()}
         if key == "catalog_filter":
-            return {"mode": "catalog", "genres": self.catalog_genres_entry.get(),
-                    "country": self.catalog_country_entry.get(),
-                    "year_from": self.catalog_year_from_entry.get(),
-                    "year_to": self.catalog_year_to_entry.get(),
+            return {"mode": "catalog", "genres": self.catalog_genres_entry.text(),
+                    "country": self.catalog_country_entry.text(),
+                    "year_from": self.catalog_year_from_entry.text(),
+                    "year_to": self.catalog_year_to_entry.text(),
                     "cat_limit": int(self._number(self.catalog_limit_entry, 100, int))}
         if key == "random":
             return {"mode": "random",
-                    "random": int(self._number(self.random_count_entry, 10, int)),
-                    "db": ""}
-        return {"mode": "db", "db": "", "limit": 0, "offset": 0}
+                    "random": int(self._number(self.random_count_entry, 10, int))}
+        if key == "db":
+            return {"mode": "db", "db": self.db_path_entry.text(),
+                    "limit": int(self._number(self.db_limit_entry, 0, int)),
+                    "offset": int(self._number(self.db_offset_entry, 0, int))}
+        return {"mode": "range", "start": "1", "end": ""}
 
     def _validate_source(self, params: dict) -> str | None:
-        """Возвращает текст ошибки или None, если всё в порядке."""
         mode = params.get("mode")
+        if mode == "range":
+            end = params.get("end", "").strip()
+            if not end.isdigit():
+                return "Укажите конечный ID (поле «до»)."
+            if int(end) < int(params.get("start", "1") or "1"):
+                return "Конечный ID меньше начального."
         if mode == "db":
             db = params.get("db", "")
             if not db:
-                return ("Укажите файл базы каталога: выберите «Обзор…» "
-                        "или введите путь.")
+                return "Укажите файл базы SQLite или введите путь вручную."
             if not Path(db).exists():
                 return f"Файл базы не найден:\n{db}"
         if mode == "file" and not params.get("file"):
             return "Укажите файл со списком ID или впишите kp_id вручную."
-        if mode == "manual" and not parse_ids(params.get("ids", "")):
-            return "Не распознано ни одного kp_id."
         if mode == "search" and not params.get("query", "").strip():
             return "Введите поисковый запрос."
         return None
 
-    def _collect_run_settings(self, sections: set, output: Path) -> dict:
-        impersonate_value = _value_of(IMPERSONATE_OPTIONS, self.impersonate_var.get())
-        if impersonate_value == "custom":
-            impersonate_value = self.impersonate_custom_entry.get().strip() or "chrome"
+    def _data_settings(self) -> tuple[set, bool, object]:
+        """Возвращает (sections, ids_only, transform)."""
+        mode = self.data_mode_combo.value()
+        if mode == "ids":
+            return set(), True, None
+        if mode == "title":
+            return set(), False, make_transform(
+                ["title_ru", "title_original", "year", "content_type"],
+                keep_sections=set())
+        if mode == "desc":
+            return set(), False, make_transform(
+                ["title_ru", "description", "content_type"],
+                keep_sections=set())
+        if mode == "custom":
+            sections = {k for k, b in self.section_boxes.items() if b.isChecked()}
+            fields = {k for k, b in self.field_boxes.items() if b.isChecked()}
+            return sections, False, make_transform(fields, keep_sections=sections)
+        return set(ALL_SECTIONS), False, None
+
+    def _collect_settings(self, sections: set, output: Path) -> dict:
+        impersonate = self.impersonate_combo.value()
+        if impersonate == "custom":
+            impersonate = self.impersonate_custom_entry.text().strip() or "chrome"
         return {
             "sections": sections, "out": output,
+            "ids_only": False,
             "max_rps": self._number(self.max_rps_entry, 8.0),
             "min_rps": self._number(self.min_rps_entry, 2.0),
-            "adaptive": bool(self.adaptive_var.get()),
+            "adaptive": self.adaptive_box.isChecked(),
             "parallel": int(self._number(self.parallel_entry, 8, int)),
             "burst": int(self._number(self.burst_entry, 4, int)),
             "retries": int(self._number(self.retries_entry, 3, int)),
-            "transport": _value_of(TRANSPORT_OPTIONS, self.transport_var.get()),
-            "impersonate": impersonate_value,
-            "persons_limit": self._safe_entry("persons_limit_entry", 0, int),
-            "gallery_pages": self._safe_entry("gallery_pages_entry", 1, int),
-            "reviews_limit": self._safe_entry("reviews_limit_entry", 20, int),
-            "gql_rps": self._safe_entry("gql_rps_entry", 0.0),
-            "filmography_full": self._safe_var("filmography_full_var", False),
-            "filmography_pages": self._safe_entry("filmography_pages_entry", 0, int),
-            "person_cache_path": (getattr(self, "person_cache_path_entry", None)
-                                  and self.person_cache_path_entry.get().strip())
+            "transport": self.transport_combo.value(),
+            "impersonate": impersonate,
+            "persons_limit": int(self._number(self.persons_limit_entry, 0, int)),
+            "gallery_pages": int(self._number(self.gallery_pages_entry, 1, int)),
+            "reviews_limit": int(self._number(self.reviews_limit_entry, 20, int)),
+            "gql_rps": self._number(self.gql_rps_entry, 0.0),
+            "filmography_full": self.filmography_full_box.isChecked(),
+            "filmography_pages": int(self._number(self.filmography_pages_entry, 0, int)),
+            "person_cache_path": self.person_cache_path_entry.text().strip()
                                  or "person_cache.jsonl",
-            "person_cache_ttl": self._safe_entry("person_cache_ttl_entry", 30.0),
-            "person_cache_enabled": self._safe_var("person_cache_var", True),
+            "person_cache_ttl": self._number(self.person_cache_ttl_entry, 30.0),
+            "person_cache_enabled": self.person_cache_box.isChecked(),
             "shard_lines": int(self._number(self.shard_lines_entry, 0, int)),
-            "compress": bool(self.gzip_var.get()),
+            "compress": self.gzip_box.isChecked(),
             "compresslevel": int(self._number(self.gzip_level_entry, 6, int)),
         }
 
-    def _resolve_source_ids(self, params: dict, client) -> list[int]:
+    def _resolve_ids(self, params: dict, client) -> object:
         mode = params.get("mode")
+        if mode == "range":
+            return range(int(params["start"] or "1"), int(params["end"]) + 1)
         if mode == "manual":
             return parse_ids(params.get("ids", ""))
         if mode == "file":
             return ids_from_file(params.get("file", ""))
         if mode == "db":
-            return ids_from_db(params.get("db", ""), int(params.get("limit", 0)),
-                               int(params.get("offset", 0)))
+            return ids_from_db(params.get("db", ""), params.get("limit", 0),
+                               params.get("offset", 0))
         if mode == "search":
             return [r["kp_id"] for r in search_titles(params.get("query", ""),
                                                       client=client)]
@@ -865,54 +1024,44 @@ class ParserApp(ctk.CTk):
             return [r["kp_id"] for r in found]
         if mode == "random":
             count = int(params.get("random", 10))
-            db = params.get("db") or ""
-            if db and Path(db).exists():
-                return random_ids_from_db(db, count)
             pool = fetch_list("top250", client=client)
             return [r["kp_id"] for r in _random.sample(pool, min(count, len(pool)))]
         return []
 
-    # ------------------------------------------------------------ запуск
+    # ------------------------------------------------------ запуск
     def _start(self):
         if self.is_running:
             return
-        sections = {key for key, var in self.section_vars.items() if var.get()}
-        if not sections and not messagebox.askyesno(
-                "Разделы данных",
-                "Ни один раздел не выбран — собрать только карточки тайтлов?"):
-            return
-        out_dir = self.output_dir_entry.get().strip() or "dump"
-        out_name = self.output_name_entry.get().strip() or "kinopoisk.jsonl"
+        out_dir = self.output_dir_entry.text().strip() or "dump"
+        out_name = self.output_name_entry.text().strip() or "kinopoisk.jsonl"
         output = Path(out_dir) / out_name
         source_params = self._collect_source_params()
         error = self._validate_source(source_params)
         if error:
-            messagebox.showwarning("Недостаточно данных", error)
+            QMessageBox.warning(self, "Недостаточно данных", error)
             return
-        settings = self._collect_run_settings(sections, output)
+        sections, ids_only, transform = self._data_settings()
+        settings = self._collect_settings(sections, output)
+        settings["ids_only"] = ids_only
+        settings["transform"] = transform
 
         self.is_running = True
         self.stop_event.clear()
         self.active_rows.clear()
         self.error_rows.clear()
-        for item in self.tree.get_children():
-            self.tree.delete(item)
+        self.table.setRowCount(0)
         self.finished_count = self.error_count = self.total_count = 0
         self.started_at = time.monotonic()
-        self.start_button.configure(state="disabled", fg_color="#9db8ea")
-        self.stop_button.configure(state="normal")
-        self.counter_label.configure(text="получаю список тайтлов…")
-        self.status_pill.configure(text="работа", fg_color=ACCENT_SOFT,
-                                   text_color=ACCENT)
-        self.drawer_subtitle.configure(text="работа…")
-        if not self.status_visible:
-            self._toggle_status()
-        self.worker_thread = threading.Thread(
-            target=self._run_in_background,
-            args=(settings, source_params), daemon=True)
-        self.worker_thread.start()
+        self.start_button.setEnabled(False)
+        self.stop_button.setEnabled(True)
+        self.progress.setRange(0, 1)
+        self.progress.setValue(0)
+        self.counter_label.setText("получаю список тайтлов…")
+        self.status_subtitle.setText("работа…")
+        threading.Thread(target=self._run_bg, args=(settings, source_params),
+                         daemon=True).start()
 
-    def _run_in_background(self, settings: dict, source_params: dict):
+    def _run_bg(self, settings: dict, source_params: dict):
         original_stdout = sys.stdout
         sys.stdout = _StreamToQueue(self.message_queue)
         try:
@@ -920,11 +1069,11 @@ class ParserApp(ctk.CTk):
                 max_rps=max(1.0, settings["max_rps"]),
                 burst=settings["burst"],
                 transport="curl" if settings["transport"] == "curl" else "requests")
-            ids = self._resolve_source_ids(source_params, client)
+            ids = self._resolve_ids(source_params, client)
             if self.stop_event.is_set():
                 self.message_queue.put(("log", "остановлено до старта\n"))
                 return
-            if not ids:
+            if not len(ids):
                 self.message_queue.put(("log", "Список тайтлов пуст\n"))
                 return
             self.message_queue.put(("total", len(ids)))
@@ -944,6 +1093,7 @@ class ParserApp(ctk.CTk):
                 gql_rps=settings["gql_rps"], transport=settings["transport"],
                 impersonate=settings["impersonate"], compress=settings["compress"],
                 compresslevel=settings["compresslevel"], status=False,
+                ids_only=settings["ids_only"], transform=settings["transform"],
                 on_status=lambda kp, stage, title: self.message_queue.put(
                     ("status", (kp, stage, title))))
         except Exception:  # noqa: BLE001
@@ -955,10 +1105,10 @@ class ParserApp(ctk.CTk):
 
     def _stop_run(self):
         self.stop_event.set()
-        self.counter_label.configure(text="останавливаю…")
+        self.counter_label.setText("останавливаю…")
 
-    # ------------------------------------------------------------ очередь/статус
-    def _drain_queue(self):
+    # ------------------------------------------------------ очередь
+    def _drain(self):
         logs: list[str] = []
         try:
             while True:
@@ -967,7 +1117,8 @@ class ParserApp(ctk.CTk):
                     self._on_status(*payload)
                 elif kind == "total":
                     self.total_count = payload
-                    self.progress.set(0)
+                    self.progress.setRange(0, payload)
+                    self.progress.setValue(0)
                 elif kind == "log":
                     logs.append(payload)
                 elif kind == "finish":
@@ -975,155 +1126,232 @@ class ParserApp(ctk.CTk):
         except queue.Empty:
             pass
         if logs:
-            self._append_log("".join(logs))
+            self.log_box.moveCursor(QTextCursor.End)
+            self.log_box.insertPlainText("".join(logs))
         now = time.monotonic()
         if self.is_running and now - self._last_counter > 0.15:
             self._last_counter = now
             self._refresh_counter()
-        self._drain_job = self.after(80, self._drain_queue)
 
     def _on_status(self, kp_id, stage, title):
         if stage == "готово":
-            if kp_id in self.active_rows:
-                self.tree.delete(self.active_rows.pop(kp_id))
+            self._remove_active(kp_id)
             self.finished_count += 1
         elif stage == "ошибка":
-            if kp_id in self.active_rows:
-                self.tree.delete(self.active_rows.pop(kp_id))
-            row = self.tree.insert("", "end", values=(kp_id, "—", "ошибка"),
-                                   tags=("error",))
+            self._remove_active(kp_id)
+            row = self.table.rowCount()
+            self.table.insertRow(row)
+            self.table.setItem(row, 0, QTableWidgetItem(str(kp_id)))
+            self.table.setItem(row, 1, QTableWidgetItem("—"))
+            item = QTableWidgetItem("ошибка")
+            item.setForeground(QColor(DANGER))
+            self.table.setItem(row, 2, item)
             self.error_rows.append(row)
             if len(self.error_rows) > ERROR_ROWS_MAX:
-                self.tree.delete(self.error_rows.pop(0))
+                self._remove_row(self.error_rows.pop(0))
             self.error_count += 1
         else:
             if kp_id not in self.active_rows:
-                self.active_rows[kp_id] = self.tree.insert(
-                    "", "end", values=(kp_id, title or "—", stage))
-                self.tree.see(self.active_rows[kp_id])
+                row = self.table.rowCount()
+                self.table.insertRow(row)
+                self.table.setItem(row, 0, QTableWidgetItem(str(kp_id)))
+                self.table.setItem(row, 1, QTableWidgetItem(title or "—"))
+                self.table.setItem(row, 2, QTableWidgetItem(stage))
+                self.active_rows[kp_id] = row
+                self.table.scrollToBottom()
+            else:
+                row = self.active_rows[kp_id]
+                if title:
+                    self.table.item(row, 1).setText(title)
+                self.table.item(row, 2).setText(stage)
+
+    def _remove_active(self, kp_id):
+        row = self.active_rows.pop(kp_id, None)
+        if row is not None:
+            self._remove_row(row)
+
+    def _remove_row(self, row: int):
+        self.table.removeRow(row)
+        for key in list(self.active_rows):
+            if self.active_rows[key] > row:
+                self.active_rows[key] -= 1
+        self.error_rows[:] = [r - 1 if r > row else r for r in self.error_rows]
 
     def _refresh_counter(self):
         if not self.total_count:
             return
         fraction = self.finished_count / self.total_count
-        self.progress.set(min(1.0, fraction))
-        percent = fraction * 100
+        self.progress.setValue(int(fraction * self.total_count))
         elapsed = time.monotonic() - self.started_at
         rate = self.finished_count / elapsed if elapsed > 0 else 0.0
-        text = f"{self.finished_count}/{self.total_count}  {percent:.1f}%  {rate:.1f} т/с"
+        text = (f"{self.finished_count}/{self.total_count}  "
+                f"{fraction * 100:.1f}%  {rate:.1f} т/с")
         if self.error_count:
             text += f"  ошибок {self.error_count}"
-        self.counter_label.configure(text=text)
-        self.status_pill.configure(text=f"{percent:.0f}%")
-
-    def _append_log(self, text: str):
-        self.log_box.configure(state="normal")
-        self.log_box.insert("end", text)
-        self._log_lines += text.count("\n")
-        if self._log_lines > LOG_MAX_LINES:
-            drop = self._log_lines - LOG_MAX_LINES
-            self.log_box.delete("1.0", f"{drop + 1}.0")
-            self._log_lines = LOG_MAX_LINES
-        self.log_box.see("end")
-        self.log_box.configure(state="disabled")
+        self.counter_label.setText(text)
 
     def _finish(self):
         self.is_running = False
-        self.start_button.configure(state="normal", fg_color=ACCENT)
-        self.stop_button.configure(state="disabled")
-        self.drawer_subtitle.configure(text="готово")
-        self.status_pill.configure(text="готов", fg_color=BG, text_color=MUTED)
+        self.start_button.setEnabled(True)
+        self.stop_button.setEnabled(False)
+        self.status_subtitle.setText("")
         self._refresh_counter()
 
-    # ------------------------------------------------------------ диалоги
-    def _dialog(self, title: str):
-        window = ctk.CTkToplevel(self)
-        window.title(title)
-        window.configure(fg_color=BG)
-        window.transient(self)
-        window.resizable(False, False)
-        body = ctk.CTkFrame(window, corner_radius=12, fg_color=CARD)
-        body.pack(fill="both", expand=True, padx=14, pady=14)
-        return window, body
+    # ------------------------------------------------------ диалоги
+    def _dialog_base(self, title: str):
+        dialog = QDialog(self)
+        dialog.setWindowTitle(title)
+        dialog.setMinimumWidth(620)
+        outer = QVBoxLayout(dialog)
+        card = QFrame()
+        card.setObjectName("card")
+        body = QVBoxLayout(card)
+        body.setContentsMargins(16, 14, 16, 16)
+        body.setSpacing(6)
+        outer.addWidget(card)
+        return dialog, body
 
-    @staticmethod
-    def _fit_dialog(window):
-        window.update_idletasks()
-        window.geometry(f"{window.winfo_reqwidth()}x{window.winfo_reqheight()}")
+    def _line_with_suffix(self, layout, label: str, suffix: str,
+                          placeholder: str = ""):
+        row = QHBoxLayout()
+        name = QLabel(label)
+        name.setFixedWidth(LABEL_W)
+        row.addWidget(name)
+        entry = QLineEdit()
+        entry.setPlaceholderText(placeholder)
+        row.addWidget(entry, 1)
+        suffix_label = QLabel(suffix)
+        suffix_label.setObjectName("hint")
+        row.addWidget(suffix_label)
+        layout.addLayout(row)
+        return entry, suffix_label
+
+    def _path_with_suffix(self, layout, label: str, kind: str, suffix: str):
+        row = QHBoxLayout()
+        name = QLabel(label)
+        name.setFixedWidth(LABEL_W)
+        row.addWidget(name)
+        container = QWidget()
+        container_layout = QHBoxLayout(container)
+        container_layout.setContentsMargins(0, 0, 0, 0)
+        container_layout.setSpacing(6)
+        entry = QLineEdit()
+        container_layout.addWidget(entry, 1)
+        browse = QPushButton("Обзор…")
+        browse.setFixedWidth(90)
+        browse.clicked.connect(lambda: self._browse_into(entry, kind))
+        container_layout.addWidget(browse)
+        row.addWidget(container, 1)
+        suffix_label = QLabel(suffix)
+        suffix_label.setObjectName("hint")
+        row.addWidget(suffix_label)
+        layout.addLayout(row)
+        return entry
 
     def _dialog_export(self):
         try:
             from export import FORMATS, run_export
         except Exception as exc:  # noqa: BLE001
-            messagebox.showerror("Экспорт", f"export.py недоступен: {exc}")
+            QMessageBox.critical(self, "Экспорт", f"export.py недоступен: {exc}")
             return
-        window, body = self._dialog("Экспорт JSONL в формат")
-        format_var = tk.StringVar(value="sqlite")
-        self._dropdown(body, "Формат",
-                       [(f, f, FORMAT_HINTS.get(f, "")) for f in FORMATS],
-                       format_var, width=220, label_width=150, hint_wrap=250)
-        input_entry = self._field(
-            body, "Вход", "Файл, папка или маска для конвертации.",
-            "dump/*.jsonl*", width=320, label_width=150, hint_wrap=240)
-        output_entry = self._field(
-            body, "Вывод", "Куда сохранить результат.", "dump/export",
-            width=320, label_width=150, hint_wrap=200)
-        limit_entry = self._field(
-            body, "Лимит", "0 — все записи.", "0", width=100,
-            label_width=150, hint_wrap=200)
+        dialog, body = self._dialog_base("Экспорт JSONL в формат")
+        hint = QLabel("Вход: папка и файл/маска. Вывод: папка и имя файла — "
+                      "расширение задаётся выбранным форматом.")
+        hint.setObjectName("sub")
+        hint.setWordWrap(True)
+        body.addWidget(hint)
 
-        def do_export():
-            fmt = format_var.get()
-            out = output_entry.get().strip() or "dump/export"
-            if fmt not in ("csv", "parquet") and not out.endswith(
-                    (".sqlite3", ".sql", ".json", ".ndjson", ".xlsx")):
-                out += f".{fmt}"
-            limit = int(limit_entry.get() or "0")
+        format_combo = self._combo(body, "Формат",
+                                   [(f, f, FORMAT_HINTS.get(f, ""))
+                                    for f in FORMATS])
+        in_dir = self._path_with_suffix(body, "Вход: папка", "dir", "")
+        in_name, _ = self._line_with_suffix(body, "Вход: файл/маска", ".jsonl*",
+                                            "*.jsonl")
+        out_dir = self._path_with_suffix(body, "Вывод: папка", "dir", "")
+        out_name, out_suffix = self._line_with_suffix(
+            body, "Вывод: имя файла",
+            EXPORT_SUFFIX.get(format_combo.value(), ""), "export")
+        format_combo.currentIndexChanged.connect(
+            lambda _i: out_suffix.setText(
+                EXPORT_SUFFIX.get(format_combo.value(), "")))
+        limit_entry = self._field(body, "Лимит записей", "0 — все записи.", "",
+                                  width=100)
+
+        buttons = QHBoxLayout()
+        buttons.addStretch(1)
+        run_button = QPushButton("Экспортировать")
+        run_button.setObjectName("primary")
+        buttons.addWidget(run_button)
+        body.addLayout(buttons)
+
+        def on_run():
+            fmt = format_combo.value()
+            in_dir_text = in_dir.text().strip()
+            in_pat = in_name.text().strip() or "*.jsonl"
+            inp = str(Path(in_dir_text) / in_pat) if in_dir_text else in_pat
+            out_dir_text = out_dir.text().strip()
+            out_base = out_name.text().strip() or "export"
+            suffix = EXPORT_SUFFIX.get(fmt, "")
+            if suffix and not out_base.endswith(suffix):
+                out_base += suffix
+            out = str(Path(out_dir_text) / out_base) if out_dir_text else out_base
+            limit = int((limit_entry.text() or "0").strip() or "0")
 
             def worker():
                 original = sys.stdout
                 sys.stdout = _StreamToQueue(self.message_queue)
                 try:
-                    run_export([input_entry.get()], fmt, Path(out), limit=limit)
+                    run_export([inp], fmt, Path(out), limit=limit)
                     self.message_queue.put(("log", f"Экспорт готов → {out}\n"))
                 except Exception as exc:  # noqa: BLE001
                     self.message_queue.put(("log", f"Ошибка экспорта: {exc}\n"))
                 finally:
                     sys.stdout = original
             threading.Thread(target=worker, daemon=True).start()
-            window.destroy()
+            dialog.accept()
 
-        ctk.CTkButton(body, text="Экспортировать", width=170, height=38,
-                      corner_radius=10, fg_color=ACCENT, hover_color=ACCENT_HOVER,
-                      font=FONT_B, command=do_export).pack(anchor="e", pady=(12, 0))
-        self._fit_dialog(window)
+        run_button.clicked.connect(on_run)
+        dialog.exec()
 
     def _dialog_external_ids(self):
-        window, body = self._dialog("Внешние ID (IMDb/TMDB) через Wikidata")
-        source_entry = self._field(
-            body, "kp_id или файл", "Перечислите ID или укажите файл.",
-            "", width=300, label_width=150, hint_wrap=220)
-        ctk.CTkButton(body, text="Обзор…", width=90, height=30, corner_radius=8,
-                      fg_color=BG, hover_color="#e2e8f0", text_color=TEXT,
-                      command=lambda: self._pick_file_into(source_entry)
-                      ).pack(anchor="w", padx=(150, 0), pady=(0, 4))
-        output_entry = self._field(
-            body, "Файл вывода", "Куда сохранить соответствия.",
-            "external_ids.jsonl", width=300, label_width=150, hint_wrap=220)
+        dialog, body = self._dialog_base(
+            "Внешние ID (IMDb/TMDB) через Wikidata")
+        hint = QLabel("Получает IMDb/TMDB ID по kp_id через Wikidata. "
+                      "Источник — список kp_id: введите их через запятую "
+                      "или укажите файл (txt с одним kp_id в строке или JSONL).")
+        hint.setObjectName("sub")
+        hint.setWordWrap(True)
+        body.addWidget(hint)
+        source_entry = self._path_field(
+            body, "kp_id или файл", kind="file",
+            hint="Пример файла: строки с числами 301, 435 …", width=320)
+        output_dir = self._path_with_suffix(body, "Папка вывода", "dir", "")
+        output_name = self._field(body, "Имя файла", "Например: external_ids",
+                                  "", width=240)
 
-        def do_fetch():
-            raw = source_entry.get().strip()
+        buttons = QHBoxLayout()
+        buttons.addStretch(1)
+        run_button = QPushButton("Получить")
+        run_button.setObjectName("primary")
+        buttons.addWidget(run_button)
+        body.addLayout(buttons)
+
+        def on_run():
+            raw = source_entry.text().strip()
             ids = ids_from_file(raw) if Path(raw).exists() else parse_ids(raw)
             if not ids:
-                messagebox.showwarning("Внешние ID", "Не заданы kp_id")
+                QMessageBox.warning(self, "Внешние ID", "Не заданы kp_id")
                 return
+            out = Path(output_dir.text().strip() or ".") / (
+                output_name.text().strip() or "external_ids.jsonl")
+            if not out.suffix:
+                out = out.with_suffix(".jsonl")
 
             def worker():
                 original = sys.stdout
                 sys.stdout = _StreamToQueue(self.message_queue)
                 try:
                     mapping = fetch_external_ids(ids, verbose=True)
-                    out = Path(output_entry.get().strip() or "external_ids.jsonl")
                     with out.open("w", encoding="utf-8", newline="\n") as handle:
                         for kp in ids:
                             record = mapping.get(int(kp)) or {"kp_id": int(kp)}
@@ -1135,22 +1363,18 @@ class ParserApp(ctk.CTk):
                 finally:
                     sys.stdout = original
             threading.Thread(target=worker, daemon=True).start()
-            window.destroy()
+            dialog.accept()
 
-        ctk.CTkButton(body, text="Получить", width=150, height=38,
-                      corner_radius=10, fg_color=ACCENT, hover_color=ACCENT_HOVER,
-                      font=FONT_B, command=do_fetch).pack(anchor="e", pady=(12, 0))
-        self._fit_dialog(window)
+        run_button.clicked.connect(on_run)
+        dialog.exec()
 
 
 def main() -> int:
-    try:
-        app = ParserApp()
-        app.mainloop()
-        return 0
-    except Exception as exc:  # noqa: BLE001
-        print("GUI не запустился:", exc)
-        return 1
+    app = QApplication(sys.argv)
+    app.setStyleSheet(QSS)
+    window = ParserApp()
+    window.show()
+    return app.exec()
 
 
 if __name__ == "__main__":

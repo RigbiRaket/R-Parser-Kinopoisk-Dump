@@ -24,7 +24,8 @@ def run(ids: list[int], sections: set, out: Path, *,
         impersonate: str = "chrome",
         compress: bool = False, compresslevel: int = 6,
         status: bool | None = None, on_status=None,
-        overwrite: bool = False) -> int:
+        overwrite: bool = False, ids_only: bool = False,
+        transform=None) -> int:
     skip = set(ALL_SECTIONS) - sections
     need_gql = False
     if "facts" in sections and facts_source == "graphql":
@@ -121,9 +122,14 @@ def run(ids: list[int], sections: set, out: Path, *,
             on_status(kp_id, "старт", None)
         err = False
         try:
-            rec = _sanitize(build_record(client, args, skip, kp_id,
-                                         gql_session=_gql_session(),
-                                         facts_source=facts_source))
+            if ids_only:
+                rec = {"kp_id": kp_id, "fetched_at": utc_now()}
+            else:
+                rec = _sanitize(build_record(client, args, skip, kp_id,
+                                             gql_session=_gql_session(),
+                                             facts_source=facts_source))
+                if transform is not None:
+                    rec = transform(rec)
         except Exception as e:  # noqa: BLE001
             err = True
             rec = {"kp_id": kp_id, "error": f"{type(e).__name__}: {e}",
