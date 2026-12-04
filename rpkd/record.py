@@ -958,21 +958,29 @@ class ShardWriter:
                 self.fh = None
 
 
-def _collect_existing_ids(base: Path, shard_lines: int,
-                          compress: bool = False) -> set[int]:
-    """kp_id из уже записанных частей/файла — чтобы не дублировать при resume."""
+def _output_paths(base: Path, shard_lines: int, compress: bool = False) -> list:
+    """Список файлов вывода (одна часть или набор .partNNN)."""
     if shard_lines and shard_lines > 0:
         pattern = f"{base.stem}.part*.jsonl" + (".gz" if compress else "")
-        paths = sorted(base.parent.glob(pattern))
-    else:
-        name = (base.name if base.suffix == ".jsonl"
-                else base.stem + ".jsonl")
-        if compress:
-            name += ".gz"
-        p = base.parent / name
-        paths = [p] if p.exists() else []
+        return sorted(base.parent.glob(pattern))
+    name = (base.name if base.suffix == ".jsonl" else base.stem + ".jsonl")
+    if compress:
+        name += ".gz"
+    path = base.parent / name
+    return [path] if path.exists() else []
+
+
+def _scan_output_state(base: Path, shard_lines: int,
+                       compress: bool = False):
+    """Разбирает вывод: (успешные kp_id, первый чистый ошибочный, ошибочные).
+
+    Ошибочные записи ({"error": ...}) НЕ считаются собранными — их нужно
+    повторить при resume. Если по одному kp_id есть и успех, и старая ошибка —
+    считается собранным (успех важнее).
+    """
     ids: set[int] = set()
-    for path in paths:
+    errors: set[int] = set()
+    for path in _output_paths(base, shard_lines, compress):
         opener = gzip.open if path.suffix == ".gz" else open
         try:
             with opener(path, "rt", encoding="utf-8", errors="replace") as f:
@@ -985,14 +993,67 @@ def _collect_existing_ids(base: Path, shard_lines: int,
                     except Exception:  # noqa: BLE001
                         continue
                     kp = obj.get("kp_id")
-                    if kp is not None:
-                        try:
-                            ids.add(int(kp))
-                        except (TypeError, ValueError):
-                            pass
+                    if kp is None:
+                        continue
+                    try:
+                        kpi = int(kp)
+                    except (TypeError, ValueError):
+                        continue
+                    if obj.get("error"):
+                        errors.add(kpi)
+                    else:
+                        ids.add(kpi)
         except OSError:
             continue
-    return ids
+    pure_errors = errors - ids
+    first_error = min(pure_errors) if pure_errors else None
+    return ids, first_error, pure_errors
+
+
+def _strip_errors(base: Path, shard_lines: int, compress: bool = False) -> int:
+    """Удаляет из вывода старые ошибочные записи (перед повторной попыткой)."""
+    removed = 0
+    for path in _output_paths(base, shard_lines, compress):
+        opener = gzip.open if path.suffix == ".gz" else open
+        tmp = path.with_name(path.name + ".tmp")
+        changed = False
+        try:
+            with opener(path, "rt", encoding="utf-8", errors="replace") as src, \
+                    opener(tmp, "wt", encoding="utf-8", newline="\n") as dst:
+                for line in src:
+                    stripped = line.strip()
+                    drop = False
+                    if stripped:
+                        try:
+                            obj = json.loads(stripped)
+                        except Exception:  # noqa: BLE001
+                            obj = None
+                        if isinstance(obj, dict) and obj.get("error"):
+                            drop = True
+                    if drop:
+                        changed = True
+                        removed += 1
+                    else:
+                        dst.write(line)
+        except OSError:
+            continue
+        if changed:
+            try:
+                os.replace(tmp, path)
+            except OSError:
+                pass
+        else:
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+    return removed
+
+
+def _collect_existing_ids(base: Path, shard_lines: int,
+                          compress: bool = False) -> set[int]:
+    """kp_id уже записанных успешных записей (ошибочные не считаются)."""
+    return _scan_output_state(base, shard_lines, compress)[0]
 
 __all__ = [n for n in list(globals())
            if not n.startswith('__') and n != '__all__']

@@ -1244,6 +1244,7 @@ class ParserApp(QMainWindow):
                 elif kind == "stats":
                     _, token, done, fields = message
                     if token == self._run_token and self.is_running:
+                        self.finished_count = done
                         self._stats_text = f"{done} тайтлов · {fields} параметров"
                         self.status_subtitle.setText("идёт сбор · " + self._stats_text)
                 elif kind == "finish":
@@ -1309,8 +1310,6 @@ class ParserApp(QMainWindow):
     def _on_status(self, kp_id, stage, title):
         if stage in ("готово", "пропуск"):
             self._remove_active(kp_id)
-            if stage == "готово":
-                self.finished_count += 1
             return
         if stage == "ошибка":
             self._remove_active(kp_id)

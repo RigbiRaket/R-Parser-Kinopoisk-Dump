@@ -1,6 +1,23 @@
 from __future__ import annotations
 
 from .base import *  # noqa: F401,F403
+
+from urllib.parse import parse_qs, unquote, urlparse
+
+
+def _retpath_of(url: str) -> str | None:
+    """Достаёт исходный адрес из SSO-редиректа (?retpath=…)."""
+    try:
+        query = parse_qs(urlparse(url).query)
+        for key in ("retpath", "ret_url", "url"):
+            value = query.get(key)
+            if value:
+                return unquote(value[0])
+    except Exception:  # noqa: BLE001
+        pass
+    return None
+
+
 class HtmlClient:
     """Token bucket: --max-rps глобально, --burst для стартового запаса.
 
@@ -27,6 +44,8 @@ class HtmlClient:
         self._ok_since = 0
         self.burst = max(1, int(burst))
         self.retries = max(1, retries)
+        self.sso_retries = 8      # попытки обойти SSO-редирект Яндекса
+        self.rate_retries = 6     # попытки при 429/403
         self.max_requests = max_requests
         self.timeout = timeout
         self.should_stop = None  # callable() -> bool, для быстрой остановки
@@ -193,21 +212,27 @@ class HtmlClient:
     def get(self, url: str, params: dict | None = None) -> str | None:
         last_err: Exception | None = None
         blocked_streak = 0
+        rate_streak = 0
+        sso_streak = 0
+        target = url
+        attempt = 0
+        max_attempts = max(1, self.retries) + self.sso_retries + self.rate_retries
 
-        for attempt in range(1, self.retries + 1):
+        while attempt < max_attempts:
+            attempt += 1
             if self.should_stop is not None and self.should_stop():
                 raise StopRequested()
             self._count()
             self._throttle()
 
             try:
-                r = self._session().get(url, params=params,
+                r = self._session().get(target, params=params,
                                         timeout=self.timeout,
                                         allow_redirects=True)
             except Exception as e:  # requests.RequestException, curl_cffi и др.
                 last_err = e
                 self._reset_session()
-                if attempt >= self.retries:
+                if attempt >= max_attempts:
                     raise
                 self._sleep(min(2 ** attempt, 8))
                 continue
@@ -224,11 +249,14 @@ class HtmlClient:
                 print(f"    ⏳ HTTP {r.status_code} на {url}, пауза {wait_s}с",
                       flush=True)
                 last_err = RuntimeError(f"HTTP {r.status_code}")
+                rate_streak += 1
+                if rate_streak > self.rate_retries:
+                    break
                 continue
 
             if r.status_code >= 500:
                 last_err = RuntimeError(f"HTTP {r.status_code} на {url}")
-                if attempt >= self.retries:
+                if attempt >= max_attempts:
                     raise last_err
                 self._sleep(2 * attempt)
                 continue
@@ -237,19 +265,41 @@ class HtmlClient:
                 raise RuntimeError(f"HTTP {r.status_code} на {url}")
 
             text = r.text or ""
-            if self._is_blocked(r.url, text):
+            final_url = r.url or ""
+            low_url = final_url.lower()
+
+            # Yandex SSO-редирект: обычно сам возвращает на нужную страницу.
+            # Сессию НЕ сбрасываем — SSO выставляет cookies, нужные дальше.
+            if ("passport.yandex" in low_url or "sso.passport" in low_url
+                    or "/push" in low_url):
+                sso_streak += 1
+                self.blocked_hits += 1
+                print(f"    🔑 SSO-редирект на {url} → {final_url[:70]}",
+                      flush=True)
+                self._on_throttle()
+                self._cooldown(min(2.0 * sso_streak, 20.0))
+                back = _retpath_of(final_url)
+                if back:
+                    target = back
+                if sso_streak > self.sso_retries:
+                    last_err = CaptchaHit(f"SSO-редирект на {url}")
+                    break
+                self._sleep(min(1.5 * sso_streak, 8))
+                continue
+
+            if self._is_blocked(final_url, text):
                 blocked_streak += 1
                 self.blocked_hits += 1
-                print(f"    🛡 антибот на {url} → {r.url[:80]}", flush=True)
+                print(f"    🛡 антибот на {url} → {final_url[:80]}", flush=True)
                 self._reset_session()
                 self._on_throttle()
                 self._cooldown(2.0)
-                if blocked_streak >= 2:
+                if blocked_streak >= 3:
                     self.captcha_hits += 1
                     raise CaptchaHit(f"антибот на {url}")
                 continue
 
-            self._local.last_url = r.url
+            self._local.last_url = final_url
             if self.debug_html:
                 _save_debug(
                     f"debug_{url.replace('/', '_').replace(':', '_')[:120]}.html",

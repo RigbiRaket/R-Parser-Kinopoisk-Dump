@@ -77,33 +77,46 @@ def run(ids: list[int], sections: set, out: Path, *,
                         transport=transport, impersonate=impersonate)
     client.should_stop = should_stop
 
-    done_path = out.with_suffix(out.suffix + ".done")
-    existing = _collect_existing_ids(out, shard_lines, compress)
-    do_resume = (resume or bool(existing)) and not overwrite
-    done: set[int] = set()
-    if do_resume:
-        done = set(existing)
-        if done_path.exists():
-            done |= {int(x) for x in done_path.read_text(encoding="utf-8").split()
-                     if x.strip().isdigit()}
+    existing, first_error, error_ids = _scan_output_state(out, shard_lines, compress)
+    do_resume = (resume or bool(existing) or bool(error_ids)) and not overwrite
+    if error_ids and do_resume:
+        removed = _strip_errors(out, shard_lines, compress)
+        if removed:
+            print(f"чищу старые ошибки для повторной попытки: {removed} записей")
+    done: set[int] = set(existing) if do_resume else set()
     if do_resume and done:
         print(f"продолжаю: уже собрано {len(done)} — файл не перезаписываю")
     elif overwrite and existing:
         print("перезапись: старые данные игнорирую (--overwrite)")
-    if not do_resume and done_path.exists():
-        # Вывод начинается с нуля — старый маркер прогресса неактуален.
-        try:
-            done_path.unlink()
-        except OSError:
-            pass
+    if error_ids:
+        print(f"к повторной попытке: {len(error_ids)} ошибочных тайтлов")
 
-    # «Продолжить после последнего ID в файле» (для режима «первые N существующих»).
-    start_after = max(done) if (continue_from_last and done) else 0
-    if start_after:
-        print(f"продолжаю после ID {start_after}")
+    # Цель «первые N» = сколько успешных тайтлов должно быть в файле всего.
+    requested = stop_after if (stop_after and stop_after > 0) else 0
+    baseline = len(existing)
+    if requested:
+        remaining = max(0, requested - len(existing))
+        if remaining == 0:
+            print(f"Цель достигнута: в файле уже {len(existing)} тайтлов "
+                  f"(нужно {requested}).")
+            person_cache.close()
+            return 0
+        stop_after = remaining
+    else:
+        stop_after = 0
+
+    # «Продолжить с того места, где была первая ошибка» (иначе — после
+    # последнего собранного ID).
+    start_after = 0
+    if continue_from_last:
+        if first_error is not None:
+            start_after = max(0, first_error - 1)
+            print(f"продолжаю с первого ошибочного ID {first_error}")
+        elif done:
+            start_after = max(done)
 
     workers = max(1, int(parallel))
-    if stop_after and stop_after > 0:
+    if requested:
         todo = stop_after
     else:
         todo = max(0, len(ids) - len(done))
@@ -183,15 +196,12 @@ def run(ids: list[int], sections: set, out: Path, *,
                 ok += 1
                 done_count += 1
                 n = done_count
-                if do_resume:
-                    with done_path.open("a", encoding="utf-8") as f:
-                        f.write(f"{kp_id}\n")
         if capped:
             _finish_status(kp_id, "пропуск", None)
             return False
         fields_total += _count_fields(rec.get("film") or {})
         if on_stats is not None:
-            on_stats(done_count, fields_total)
+            on_stats(baseline + done_count, fields_total)
         _finish_status(kp_id, "ошибка" if err else "готово",
                        (rec.get("film") or {}).get("title_ru"))
         if (not board_enabled and on_status is None
