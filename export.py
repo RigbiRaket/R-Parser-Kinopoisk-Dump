@@ -26,6 +26,7 @@ import gzip
 import json
 import sqlite3
 import sys
+import time
 import zipfile
 from pathlib import Path
 
@@ -233,7 +234,7 @@ def resolve_inputs(specs: list[str]) -> list[Path]:
     return out
 
 
-def iter_records(paths: list[Path]):
+def iter_records(paths: list[Path], stats: dict | None = None):
     for path in paths:
         opener = gzip.open if path.suffix == ".gz" else open
         with opener(path, "rt", encoding="utf-8", errors="replace") as f:
@@ -244,7 +245,53 @@ def iter_records(paths: list[Path]):
                 try:
                     yield json.loads(line)
                 except Exception:  # noqa: BLE001
+                    if stats is not None:
+                        stats["skipped"] = stats.get("skipped", 0) + 1
                     continue
+
+
+def _human_size(num: float) -> str:
+    for unit in ("Б", "КБ", "МБ", "ГБ", "ТБ"):
+        if num < 1024 or unit == "ТБ":
+            return (f"{int(num)} {unit}" if unit == "Б"
+                    else f"{num:.1f} {unit}")
+        num /= 1024.0
+    return f"{num:.1f} ТБ"
+
+
+def _path_size(path: Path) -> int:
+    try:
+        if path.is_dir():
+            total = 0
+            for item in path.rglob("*"):
+                if item.is_file():
+                    try:
+                        total += item.stat().st_size
+                    except OSError:
+                        pass
+            return total
+        return path.stat().st_size
+    except OSError:
+        return 0
+
+
+# приблизительные коэффициенты «размер вывода / размер входного JSONL»
+_EXPORT_SIZE_FACTOR = {
+    "sqlite": 1.0, "sql": 1.25, "json": 1.05, "ndjson": 1.0,
+    "csv": 1.15, "xlsx": 0.16, "parquet": 0.55,
+}
+# приблизительная скорость записи, байт/с
+_EXPORT_SPEED = {
+    "sqlite": 8e6, "sql": 6e6, "json": 25e6, "ndjson": 120e6,
+    "csv": 15e6, "xlsx": 2.5e6, "parquet": 10e6,
+}
+
+
+def estimate_export(input_bytes: int, fmt: str) -> tuple[int, float]:
+    """Грубая оценка (размер вывода, секунды) по размеру входа."""
+    size = int(input_bytes * _EXPORT_SIZE_FACTOR.get(fmt, 1.0))
+    seconds = input_bytes / _EXPORT_SPEED.get(fmt, 15e6)
+    return size, seconds
 
 
 # ---------------------------------------------------------------- sinks
@@ -607,14 +654,20 @@ def run_export(input_specs: list[str], fmt: str, out: Path, *,
                dialect: str = "sqlite", limit: int = 0) -> int:
     paths = resolve_inputs(input_specs)
     if not paths:
-        print("Не найдено входных файлов.")
+        print("Не найдено входных файлов — экспорт не выполняется.")
         return 1
+    in_bytes = sum(_path_size(p) for p in paths)
+    est_size, est_secs = estimate_export(in_bytes, fmt)
+    print(f"Вход: {len(paths)} файл(ов), {_human_size(in_bytes)} → "
+          f"формат {fmt} → {out}")
+    print(f"  оценка: ~{_human_size(est_size)}, ~{est_secs:.0f} с")
     sink = make_sink(fmt, out, dialect=dialect, limit=limit)
-    print(f"Вход: {len(paths)} файл(ов) → формат {fmt} → {out}")
     sink.open()
+    started = time.monotonic()
+    stats: dict = {}
     n = 0
     try:
-        for rec in iter_records(paths):
+        for rec in iter_records(paths, stats):
             sink.write(rec)
             n += 1
             if limit and n >= limit:
@@ -623,7 +676,12 @@ def run_export(input_specs: list[str], fmt: str, out: Path, *,
                 print(f"  обработано {n}", flush=True)
     finally:
         sink.close()
-    print(f"Готово: {n} записей → {out}")
+    spent = time.monotonic() - started
+    out_size = _path_size(out)
+    print(f"Готово: {n} записей за {spent:.1f} с → {out} "
+          f"(~{_human_size(out_size)})")
+    if stats.get("skipped"):
+        print(f"  пропущено битых строк: {stats['skipped']} (не JSON)")
     return 0
 
 

@@ -250,6 +250,24 @@ python export.py --input "dump/*.jsonl" --format xlsx -o dump/kinopoisk.xlsx --l
 python export.py            # интерактивное меню
 ```
 
+В GUI («Экспорт») выбирается **готовый файл** (не папка): выходная папка
+подставляется та же, имя — `<имя>_export.<расширение>`; рядом показывается
+**примерный размер и время** преобразования. Если входной файл не найден —
+экспорт не запускается. По завершении печатается фактический размер и время.
+
+## Сборка `.exe`
+
+```bash
+pip install pyinstaller
+python -m PyInstaller --noconfirm --clean --onefile --windowed \
+  --name "RParser-Kinopoisk-Dump" --icon "assets/icon.ico" \
+  --add-data "assets;assets" --collect-all curl_cffi \
+  --hidden-import export gui.py
+# результат: dist/RParser-Kinopoisk-Dump.exe
+```
+
+Логотип программы — чёрная буква **R** (`assets/icon.png`, `assets/icon.ico`).
+
 ## Формат JSONL
 
 Одна строка = один тайтл:

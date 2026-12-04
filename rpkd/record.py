@@ -868,6 +868,26 @@ def _sanitize(obj):
     return str(obj)
 
 
+def _ensure_trailing_newline(path: Path) -> None:
+    """Добавляет перевод строки в конец, если его нет.
+
+    Иначе при дозаписи новая запись склеится с последней и сломает JSONL.
+    """
+    if path.suffix == ".gz" or not path.exists():
+        return
+    try:
+        with path.open("rb+") as handle:
+            handle.seek(0, 2)
+            if handle.tell() == 0:
+                return
+            handle.seek(-1, 2)
+            if handle.read(1) != b"\n":
+                handle.seek(0, 2)
+                handle.write(b"\n")
+    except OSError:
+        pass
+
+
 class ShardWriter:
     """Пишет JSONL; при `shard_lines > 0` режет на части <base>.partNNN.jsonl.
 
@@ -933,6 +953,7 @@ class ShardWriter:
                     self._open()
                 else:
                     self.part_count = n
+                    _ensure_trailing_newline(last)
                     self.fh = self._open_stream(last, "a")
                     self.path = last
                 return
@@ -940,6 +961,7 @@ class ShardWriter:
         path.parent.mkdir(parents=True, exist_ok=True)
         if self.append and path.exists():
             self.part_count = self._lines(path)
+            _ensure_trailing_newline(path)
             self.fh = self._open_stream(path, "a")
         else:
             self.fh = self._open_stream(path, "w")

@@ -45,3 +45,11 @@ token_kodik.txt
 .idea/
 Thumbs.db
 Desktop.ini
+
+# сборка exe и крупные примеры (в релизы, не в git)
+dist/
+RParser-Kinopoisk-Dump.spec
+example_dump/first1000.jsonl
+example_dump/export.json
+example_dump/export.xlsx
+example_dump/export/

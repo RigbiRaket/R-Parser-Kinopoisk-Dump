@@ -22,7 +22,7 @@ from pathlib import Path
 
 try:
     from PySide6.QtCore import QPoint, QPointF, QRect, QSize, Qt, QTimer
-    from PySide6.QtGui import QColor, QPainter, QPolygonF, QTextCursor
+    from PySide6.QtGui import QColor, QIcon, QPainter, QPolygonF, QTextCursor
     from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox,
                                    QComboBox, QDialog, QFileDialog, QFrame,
                                    QGridLayout, QHBoxLayout, QHeaderView, QLabel,
@@ -362,6 +362,9 @@ class ParserApp(QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle("R-Parser-Kinopoisk-Dump")
+        icon_path = Path(__file__).resolve().parent / "assets" / "icon.png"
+        if icon_path.exists():
+            self.setWindowIcon(QIcon(str(icon_path)))
         self.resize(1120, 820)
         self.setMinimumSize(900, 620)
 
@@ -1445,15 +1448,32 @@ class ParserApp(QMainWindow):
         layout.addLayout(row)
         return entry
 
+    def _browse_file_into(self, entry: QLineEdit):
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Выберите входной файл", "",
+            "JSONL (*.jsonl *.jsonl.gz);;Все файлы (*.*)")
+        if path:
+            entry.setText(path)
+
+    @staticmethod
+    def _export_base_name(file_name: str) -> str:
+        name = file_name
+        if name.endswith(".gz"):
+            name = name[:-3]
+        if name.endswith(".jsonl"):
+            name = name[:-6]
+        return name + "_export"
+
     def _dialog_export(self):
         try:
-            from export import FORMATS, run_export
+            from export import (FORMATS, _human_size, estimate_export,
+                                run_export)
         except Exception as exc:  # noqa: BLE001
             QMessageBox.critical(self, "Экспорт", f"export.py недоступен: {exc}")
             return
         dialog, body = self._dialog_base("Экспорт JSONL в формат")
-        hint = QLabel("Вход: папка и файл/маска. Вывод: папка и имя файла — "
-                      "расширение задаётся выбранным форматом.")
+        hint = QLabel("Выберите входной файл — выходная папка и имя подставятся "
+                      "автоматически: <имя>_export.<расширение>.")
         hint.setObjectName("sub")
         hint.setWordWrap(True)
         body.addWidget(hint)
@@ -1461,16 +1481,26 @@ class ParserApp(QMainWindow):
         format_combo = self._combo(body, "Формат",
                                    [(f, f, FORMAT_HINTS.get(f, ""))
                                     for f in FORMATS])
-        in_dir = self._path_with_suffix(body, "Вход: папка", "dir", "")
-        in_name, _ = self._line_with_suffix(body, "Вход: файл/маска", ".jsonl*",
-                                            "*.jsonl")
-        out_dir = self._path_with_suffix(body, "Вывод: папка", "dir", "")
+
+        in_entry = self._path_with_suffix(body, "Входной файл", "file", "")
+        # входной файл — только выбор файла, без ручного ввода имени
+        for _btn in in_entry.parent().findChildren(QPushButton):
+            _btn.clicked.disconnect()
+            _btn.clicked.connect(lambda _c=False, e=in_entry:
+                                 self._browse_file_into(e))
+
+        out_dir = self._line_with_suffix(body, "Выход: папка", "")[0]
         out_name, out_suffix = self._line_with_suffix(
-            body, "Вывод: имя файла",
-            EXPORT_SUFFIX.get(format_combo.value(), ""), "export")
-        format_combo.currentIndexChanged.connect(
-            lambda _i: out_suffix.setText(
-                EXPORT_SUFFIX.get(format_combo.value(), "")))
+            body, "Выход: имя файла",
+            EXPORT_SUFFIX.get(format_combo.value(), ""), "")
+        est_row = QHBoxLayout()
+        est_name = QLabel("Оценка")
+        est_name.setFixedWidth(LABEL_W)
+        est_row.addWidget(est_name)
+        est_label = QLabel("")
+        est_label.setObjectName("hint")
+        est_row.addWidget(est_label, 1)
+        body.addLayout(est_row)
         limit_entry = self._field(body, "Лимит записей", "0 — все записи.", "",
                                   width=100)
 
@@ -1478,28 +1508,50 @@ class ParserApp(QMainWindow):
         buttons.addStretch(1)
         run_button = QPushButton("Экспортировать")
         run_button.setObjectName("primary")
+        run_button.setEnabled(False)
         buttons.addWidget(run_button)
         body.addLayout(buttons)
 
-        def on_run():
+        def refresh():
             fmt = format_combo.value()
-            in_dir_text = in_dir.text().strip()
-            in_pat = in_name.text().strip() or "*.jsonl"
-            inp = str(Path(in_dir_text) / in_pat) if in_dir_text else in_pat
-            out_dir_text = out_dir.text().strip()
-            out_base = out_name.text().strip() or "export"
             suffix = EXPORT_SUFFIX.get(fmt, "")
-            if suffix and not out_base.endswith(suffix):
-                out_base += suffix
-            out = str(Path(out_dir_text) / out_base) if out_dir_text else out_base
+            out_suffix.setText(suffix)
+            src = Path(in_entry.text().strip())
+            if src.is_file():
+                out_dir.setText(str(src.parent))
+                out_name.setText(self._export_base_name(src.name))
+                size, seconds = estimate_export(src.stat().st_size, fmt)
+                est_label.setText(f"≈ {_human_size(size)}, ≈ {seconds:.0f} с")
+                run_button.setEnabled(True)
+            else:
+                est_label.setText("выберите существующий файл")
+                run_button.setEnabled(False)
+
+        in_entry.textChanged.connect(lambda _s: refresh())
+        format_combo.currentIndexChanged.connect(lambda _i: refresh())
+        refresh()
+
+        def on_run():
+            src = Path(in_entry.text().strip())
+            if not src.is_file():
+                return  # ничего не делаем без входного файла
+            fmt = format_combo.value()
+            suffix = EXPORT_SUFFIX.get(fmt, "")
+            out_dir_text = out_dir.text().strip() or str(src.parent)
+            name = out_name.text().strip() or self._export_base_name(src.name)
+            if suffix and not name.endswith(suffix):
+                name += suffix
+            out = str(Path(out_dir_text) / name)
             limit = int((limit_entry.text() or "0").strip() or "0")
 
             def worker():
                 original = sys.stdout
                 sys.stdout = _StreamToQueue(self.message_queue)
                 try:
-                    run_export([inp], fmt, Path(out), limit=limit)
-                    self.message_queue.put(("log", f"Экспорт готов → {out}\n"))
+                    rc = run_export([str(src)], fmt, Path(out), limit=limit)
+                    if rc == 0:
+                        self.message_queue.put(
+                            ("log", f"Экспорт завершён → {out}\n"))
                 except Exception as exc:  # noqa: BLE001
                     self.message_queue.put(("log", f"Ошибка экспорта: {exc}\n"))
                 finally:
