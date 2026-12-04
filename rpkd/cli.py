@@ -23,7 +23,8 @@ def run(ids: list[int], sections: set, out: Path, *,
         gql_rps: float = 0.0, transport: str = "curl",
         impersonate: str = "chrome",
         compress: bool = False, compresslevel: int = 6,
-        status: bool | None = None, on_status=None) -> int:
+        status: bool | None = None, on_status=None,
+        overwrite: bool = False) -> int:
     skip = set(ALL_SECTIONS) - sections
     need_gql = False
     if "facts" in sections and facts_source == "graphql":
@@ -61,13 +62,24 @@ def run(ids: list[int], sections: set, out: Path, *,
                         transport=transport, impersonate=impersonate)
 
     done_path = out.with_suffix(out.suffix + ".done")
+    existing = _collect_existing_ids(out, shard_lines, compress)
+    do_resume = (resume or bool(existing)) and not overwrite
     done: set[int] = set()
-    if resume:
-        done = _collect_existing_ids(out, shard_lines, compress)
+    if do_resume:
+        done = set(existing)
         if done_path.exists():
             done |= {int(x) for x in done_path.read_text(encoding="utf-8").split()
                      if x.strip().isdigit()}
-        print(f"resume: уже собрано {len(done)}")
+    if do_resume and done:
+        print(f"продолжаю: уже собрано {len(done)} — файл не перезаписываю")
+    elif overwrite and existing:
+        print("перезапись: старые данные игнорирую (--overwrite)")
+    if not do_resume and done_path.exists():
+        # Вывод начинается с нуля — старый маркер прогресса неактуален.
+        try:
+            done_path.unlink()
+        except OSError:
+            pass
 
     workers = max(1, int(parallel))
     todo = max(0, len(ids) - len(done))
@@ -90,7 +102,7 @@ def run(ids: list[int], sections: set, out: Path, *,
             args.status = board.stage
             board.start()
 
-    writer = ShardWriter(out, shard_lines, append=resume,
+    writer = ShardWriter(out, shard_lines, append=do_resume,
                          compress=compress, compresslevel=compresslevel)
     started = time.monotonic()
     total = len(ids)
@@ -121,7 +133,7 @@ def run(ids: list[int], sections: set, out: Path, *,
             ok += 1
             done_count += 1
             n = done_count
-            if resume:
+            if do_resume:
                 with done_path.open("a", encoding="utf-8") as f:
                     f.write(f"{kp_id}\n")
         if board_enabled:
@@ -196,7 +208,10 @@ def main(argv=None) -> int:
     p.add_argument("--parallel", type=int, default=48,
                    help="одновременных тайтлов (и потоков подстраниц)")
     p.add_argument("--retries", type=int, default=3)
-    p.add_argument("--resume", action="store_true")
+    p.add_argument("--resume", action="store_true",
+                   help="продолжить существующий вывод (по умолчанию и так продолжает)")
+    p.add_argument("--overwrite", action="store_true",
+                   help="перезаписать существующий вывод (по умолчанию — продолжаем)")
     p.add_argument("--facts-source", choices=["graphql", "html", "none"],
                    default="graphql", help="откуда факты (по умолчанию graphql)")
     p.add_argument("--reviews-limit", type=int, default=20,
@@ -304,7 +319,7 @@ def main(argv=None) -> int:
         gql_rps=args.gql_rps,
         transport=args.transport, impersonate=args.impersonate,
         compress=args.gzip, compresslevel=args.gzip_level,
-        status=args.status,
+        status=args.status, overwrite=args.overwrite,
     )
 
     if args.dictionaries:

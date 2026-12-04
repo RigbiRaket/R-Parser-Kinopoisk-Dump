@@ -118,14 +118,18 @@ def _ask_sections() -> set:
     ]
     key = _menu("Что собирать?", opts, "1")
     if presets[key] is None:
-        print("   доступно:", ", ".join(ALL_SECTIONS))
+        print("   доступно:")
+        for name in ALL_SECTIONS:
+            print(f"     {name:12} — {SECTION_TITLES.get(name, name)}")
         raw = ask("   через запятую: ")
         return {s.strip() for s in raw.split(",") if s.strip()} & set(ALL_SECTIONS)
     return set(presets[key])
 
 
 def _ask_ids() -> list[int]:
-    mode = _menu("Откуда взять тайтлы?", [
+    print("\nСписок тайтлов: все данные берутся с сайта Кинопоиска. Здесь "
+          "задаётся только перечень kp_id — какие тайтлы обойти.")
+    mode = _menu("Как задать список тайтлов?", [
         ("manual", "Ввести kp_id вручную"),
         ("file", "Из файла (список или JSONL с kp_id)"),
         ("db", "Из SQLite-каталога"),
@@ -192,19 +196,35 @@ def _ask_ids() -> list[int]:
 
 def _ask_output() -> dict:
     out = ask("Файл вывода [dump/kinopoisk.jsonl]: ", "dump/kinopoisk.jsonl")
+    print("  Автопродолжение включено: уже собранные тайтлы не перекачиваются.")
+    overwrite = _ask_bool("  Начать заново (стереть существующий файл)?", False)
     shard = _ask_int("Строк в части (0 — не резать)", 0, lo=0)
     gz = _ask_bool("Сжимать gzip (*.jsonl.gz)?", False)
     level = _ask_int("Уровень gzip 0-9", 6, lo=0, hi=9) if gz else 6
-    return {"out": out, "shard": shard, "gzip": gz, "gzip_level": level}
+    return {"out": out, "shard": shard, "gzip": gz, "gzip_level": level,
+            "overwrite": overwrite}
 
 
 def _ask_speed() -> dict:
-    print("\nСкорость (Enter — значения по умолчанию):")
-    adaptive = _ask_bool("Адаптивный лимит (AIMD)?", True)
-    max_rps = _ask_float("Потолок запросов/с", 96.0, lo=0.1)
-    min_rps = _ask_float("Нижний предел rps", 2.0, lo=0.1) if adaptive else 2.0
-    parallel = _ask_int("Одновременных тайтлов", 48, lo=1)
-    burst = _ask_int("Начальный burst", 12, lo=1)
+    print("\nСкорость. Шаблоны (чем ниже лимиты, тем меньше риск блокировок):")
+    for name, preset in SPEED_PRESETS.items():
+        first_line = preset["hint"].splitlines()[0]
+        print(f"  • {name}: {first_line}")
+    name = _menu("Шаблон скорости",
+                 [(n, f"{n}") for n in SPEED_PRESETS], DEFAULT_SPEED_PRESET)
+    preset = SPEED_PRESETS[name]
+    print(f"  {preset['hint']}")
+    if not _ask_bool("Настроить скорость вручную?", False):
+        return {"max_rps": preset["max_rps"], "min_rps": preset["min_rps"],
+                "adaptive": preset["adaptive"], "parallel": preset["parallel"],
+                "burst": preset["burst"], "retries": 3,
+                "transport": "curl", "impersonate": "chrome"}
+    adaptive = _ask_bool("Адаптивный лимит (AIMD)?", preset["adaptive"])
+    max_rps = _ask_float("Потолок запросов/с", preset["max_rps"], lo=0.1)
+    min_rps = (_ask_float("Нижний предел rps", preset["min_rps"], lo=0.1)
+               if adaptive else preset["min_rps"])
+    parallel = _ask_int("Одновременных тайтлов", preset["parallel"], lo=1)
+    burst = _ask_int("Начальный burst", preset["burst"], lo=1)
     retries = _ask_int("Повторов при ошибке", 3, lo=1)
     transport = _menu("Транспорт", [("curl", "curl (HTTP/2 + имперсонация)"),
                                     ("requests", "requests")], "curl")
@@ -250,6 +270,8 @@ def _print_summary(sections, ids, outp, sp, lim, show):
     print(f"    персоны/галерея .... лимит персон {lim['persons']}, "
           f"галерея {lim['gallery']} стр., рецензий {lim['reviews']}")
     print(f"    табло статуса ...... {'вкл' if show else 'выкл'}")
+    print(f"    уже собранное ...... "
+          f"{'перезаписать' if outp.get('overwrite') else 'продолжить (дописать)'}")
     print("─" * 60)
 
 
@@ -347,11 +369,10 @@ def interactive() -> int:
     _print_summary(sections, ids, outp, sp, lim, show)
     if not _ask_bool("Запускать сбор?", True):
         return 0
-    resume = _ask_bool("Докачивать, если уже что-то собрано (--resume)?", False)
     return run(ids, sections, Path(outp["out"]),
                max_rps=sp["max_rps"], burst=sp["burst"],
                parallel=sp["parallel"], retries=sp["retries"],
-               resume=resume, shard_lines=outp["shard"], verbose=False,
+               resume=False, shard_lines=outp["shard"], verbose=False,
                facts_source="graphql", reviews_limit=lim["reviews"],
                gallery_pages=lim["gallery"], persons_limit=lim["persons"],
                filmography_full=lim["filo_full"],
@@ -362,7 +383,8 @@ def interactive() -> int:
                person_cache_enabled=lim["cache_on"],
                gql_rps=lim["gql_rps"], transport=sp["transport"],
                impersonate=sp["impersonate"], compress=outp["gzip"],
-               compresslevel=outp["gzip_level"], status=show)
+               compresslevel=outp["gzip_level"], status=show,
+               overwrite=outp["overwrite"])
 
 __all__ = [n for n in list(globals())
            if not n.startswith('__') and n != '__all__']
