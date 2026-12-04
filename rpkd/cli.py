@@ -119,6 +119,14 @@ def run(ids: list[int], sections: set, out: Path, *,
 
     start_after = 0
     progress_fh = progress_path.open("a", encoding="utf-8", newline="\n")
+    partial_path = out.with_suffix(out.suffix + ".partial.jsonl")
+    if overwrite and partial_path.exists():
+        try:
+            partial_path.unlink()
+        except OSError:
+            pass
+    partials = _read_partials(partial_path)
+    partial_fh = partial_path.open("a", encoding="utf-8", newline="\n")
 
     def write_progress(kp_id: int, state: str):
         with counters_lock:
@@ -168,18 +176,23 @@ def run(ids: list[int], sections: set, out: Path, *,
             on_status(kp_id, stage, title)
 
     def make_record(kp_id: int):
-        """Собирает запись (без записи на диск): (rec, err, not_found)."""
+        """Собирает запись: (rec, err, not_found, partial)."""
         status_local.kp = kp_id
         err = False
         not_found = False
+        partial: dict = {}
         try:
             if ids_only:
                 rec = {"kp_id": kp_id, "fetched_at": utc_now()}
             else:
                 rec = _sanitize(build_record(client, args, skip, kp_id,
                                              gql_session=_gql_session(),
-                                             facts_source=facts_source))
+                                             facts_source=facts_source,
+                                             partial=partial))
                 not_found = bool(rec.get("not_found"))
+                prev = partials.get(kp_id)
+                if prev:
+                    rec = _merge_partial(rec, prev)
                 if transform is not None:
                     rec = transform(rec)
         except StopRequested:
@@ -188,9 +201,10 @@ def run(ids: list[int], sections: set, out: Path, *,
             err = True
             rec = {"kp_id": kp_id, "error": f"{type(e).__name__}: {e}",
                    "fetched_at": utc_now()}
-        return rec, err, not_found
+        return rec, err, not_found, partial
 
-    def commit(kp_id: int, rec: dict, err: bool, not_found: bool) -> bool:
+    def commit(kp_id: int, rec: dict, err: bool, not_found: bool,
+               part: dict | None = None) -> bool:
         nonlocal ok, done_count, fields_total
         if skip_not_found and not_found:
             write_progress(kp_id, "skip")
@@ -205,9 +219,13 @@ def run(ids: list[int], sections: set, out: Path, *,
                 done_count += 1
                 n = done_count
                 if err:
-                    # Ошибки НЕ пишем в дамп — только в прогресс (для повтора).
+                    # Ошибки НЕ пишем в дамп — только прогресс и частичную запись.
                     progress_fh.write(f"{kp_id} fail\n")
                     progress_fh.flush()
+                    if part and len(part) > 1:
+                        partial_fh.write(
+                            json.dumps(_sanitize(part), ensure_ascii=False) + "\n")
+                        partial_fh.flush()
                 else:
                     writer.write(rec)
                     ok += 1
@@ -237,11 +255,11 @@ def run(ids: list[int], sections: set, out: Path, *,
         else:
             _start_status(kp_id)
         try:
-            rec, err, not_found = make_record(kp_id)
+            rec, err, not_found, part = make_record(kp_id)
         except StopRequested:
             _finish_status(kp_id, "пропуск", None)
             return False
-        return commit(kp_id, rec, err, not_found)
+        return commit(kp_id, rec, err, not_found, part)
 
     def scan_ordered():
         """Параллельно, но запись идёт в порядке возрастания kp_id."""
@@ -290,15 +308,15 @@ def run(ids: list[int], sections: set, out: Path, *,
                 order.popleft()
                 pending.pop(head, None)
                 try:
-                    rec, err, not_found = future.result()
+                    rec, err, not_found, part = future.result()
                 except StopRequested:
                     _finish_status(head, "пропуск", None)
                     continue
                 except Exception:  # noqa: BLE001
-                    rec, err, not_found = (
+                    rec, err, not_found, part = (
                         {"kp_id": head, "error": "worker failed",
-                         "fetched_at": utc_now()}, True, False)
-                commit(head, rec, err, not_found)
+                         "fetched_at": utc_now()}, True, False, {})
+                commit(head, rec, err, not_found, part)
                 if stop_after and ok >= stop_after:
                     break
                 submit_more()
@@ -399,6 +417,10 @@ def run(ids: list[int], sections: set, out: Path, *,
     writer.close()
     try:
         progress_fh.close()
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        partial_fh.close()
     except Exception:  # noqa: BLE001
         pass
     person_cache.close()

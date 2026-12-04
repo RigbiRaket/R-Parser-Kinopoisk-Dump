@@ -677,7 +677,8 @@ class PersonCache:
 
 
 def build_record(client, args, skip: set, kp_id: int, *,
-                 gql_session=None, facts_source: str = "graphql") -> dict:
+                 gql_session=None, facts_source: str = "graphql",
+                 partial: dict | None = None) -> dict:
     res = fetch_film(client, args, skip, kp_id)
     record = {
         "kp_id": kp_id,
@@ -687,7 +688,15 @@ def build_record(client, args, skip: set, kp_id: int, *,
         "apollo_strategy": res.get("apollo_strategy"),
         "apollo_flags": res.get("apollo_flags"),
     }
+
+    def _snap():
+        """Сохраняет текущее состояние в `partial` (для незавершённых тайтлов)."""
+        if partial is not None:
+            partial.clear()
+            partial.update(record)
+
     if res.get("not_found"):
+        _snap()
         return record
     values = dict(res.get("values") or {})
     _status(args, "карточка", values.get("title_ru"))
@@ -703,6 +712,7 @@ def build_record(client, args, skip: set, kp_id: int, *,
     record["episodes"] = res.get("episodes") or []
     record["similar"] = res.get("similar") or []
     record["facts"] = res.get("facts")
+    _snap()
     if facts_source == "graphql" and gql_session is not None:
         _status(args, "факты")
         gql_facts = fetch_trivias(kp_id, session=gql_session,
@@ -710,6 +720,7 @@ def build_record(client, args, skip: set, kp_id: int, *,
                                   limiter=getattr(args, "gql_limiter", None))
         if gql_facts:
             record["facts"] = gql_facts
+    _snap()
     if "awards" not in skip and (not gate or aflags.get("awards_total", 0) > 0):
         _status(args, "награды")
         ah = client.get(AWARDS_PAGE.format(id=kp_id))
@@ -787,6 +798,7 @@ def build_record(client, args, skip: set, kp_id: int, *,
         for i, r in enumerate(items, 1):
             r["order_no"] = i
         record["gallery"] = items
+    _snap()
     if "persons" not in skip:
         _status(args, "персоны")
         limit = int(getattr(args, "persons_limit", 0) or 0)
@@ -827,6 +839,7 @@ def build_record(client, args, skip: set, kp_id: int, *,
                         prof["filmography"] = full
                 persons.append(prof)
         record["persons"] = persons
+    _snap()
     if "watch" not in skip:
         _status(args, "где смотреть")
         wsess = gql_session
@@ -839,6 +852,7 @@ def build_record(client, args, skip: set, kp_id: int, *,
     record["images"] = res.get("images") or []
     record["audience"] = res.get("audience") or []
     record["releases"] = res.get("releases") or []
+    _snap()
     return record
 
 
@@ -1083,6 +1097,51 @@ def _read_progress(path: Path):
         else:
             fail.add(kp)
     return ok, skip, fail
+
+
+def _read_partials(path: Path) -> dict[int, dict]:
+    """Читает частичные записи (последняя по kp_id побеждает)."""
+    out: dict[int, dict] = {}
+    if not path.exists():
+        return out
+    try:
+        with path.open("rt", encoding="utf-8", errors="replace") as handle:
+            for line in handle:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    obj = json.loads(line)
+                except Exception:  # noqa: BLE001
+                    continue
+                kp = obj.get("kp_id")
+                if kp is None:
+                    continue
+                try:
+                    out[int(kp)] = obj
+                except (TypeError, ValueError):
+                    continue
+    except OSError:
+        pass
+    return out
+
+
+def _merge_partial(record: dict, partial: dict) -> dict:
+    """Дополняет собранную запись непустыми полями из частичной."""
+    if not partial:
+        return record
+    for key, value in partial.items():
+        if key == "film" and isinstance(value, dict):
+            film = record.get("film")
+            if not isinstance(film, dict):
+                record["film"] = dict(value)
+                continue
+            for fkey, fvalue in value.items():
+                if fkey not in film or film[fkey] in (None, "", [], {}):
+                    film[fkey] = fvalue
+        elif key not in record or record[key] in (None, "", [], {}):
+            record[key] = value
+    return record
 
 
 def _collect_existing_ids(base: Path, shard_lines: int,
