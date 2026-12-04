@@ -426,7 +426,7 @@ class ParserApp(QMainWindow):
         bar.setFixedHeight(56)
         row = QHBoxLayout(bar)
         row.setContentsMargins(16, 8, 16, 8)
-        title = QLabel("R-Parser · Kinopoisk Dump")
+        title = QLabel("R·Parser - Kinopoisk Dump")
         title.setObjectName("h1")
         row.addWidget(title)
         row.addStretch(1)
