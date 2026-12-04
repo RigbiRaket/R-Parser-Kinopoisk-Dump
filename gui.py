@@ -4,9 +4,9 @@
 
 Запуск:  python gui.py   (или  python kinopoisk_dump.py --gui)
 
-Один светлый экран со всеми настройками (прокручивается). У каждого выбора —
-подпись-пояснение рядом, без всплывашек и выпадающих списков. Внизу —
-управление и сворачиваемая панель статуса (активные тайтлы, прогресс, лог).
+Светлый одноэкранный интерфейс. Настройки — компактными списками и полями,
+у каждого варианта есть подсказка. Внизу — управление и сворачиваемая панель
+статуса (активные тайтлы, прогресс, лог).
 
 Требует пакет customtkinter (только для GUI, см. README).
 """
@@ -30,8 +30,8 @@ except Exception as exc:  # noqa: BLE001
         f"({exc})"
     )
 
-from rpkd.base import (DEFAULT_SPEED_PRESET, DB_PATH, SECTION_HINTS,
-                       SECTION_TITLES, SPEED_PRESETS)
+from rpkd.base import (DEFAULT_SPEED_PRESET, SECTION_HINTS, SECTION_TITLES,
+                       SPEED_PRESETS)
 from rpkd.cli import run
 from rpkd.client import HtmlClient
 from rpkd.modes import (fetch_catalog, fetch_external_ids, fetch_list,
@@ -47,6 +47,7 @@ ACCENT = "#2563eb"
 ACCENT_HOVER = "#1d4ed8"
 ACCENT_SOFT = "#e8f0fe"
 BG = "#eef1f6"
+FIELD_BG = "#f3f6fb"
 CARD = "#ffffff"
 BORDER = "#dde3ec"
 TEXT = "#0f172a"
@@ -60,19 +61,20 @@ FONT_H = ("Segoe UI Semibold", 19)
 FONT_H2 = ("Segoe UI Semibold", 15)
 
 ENTRY_W = 150          # единая ширина коротких полей
-LABEL_W = 330          # единая ширина подписи слева
-LOG_MAX_LINES = 400    # ограничение строк лога
-ERROR_ROWS_MAX = 120   # ограничение строк ошибок в таблице
+LABEL_W = 320          # единая ширина подписи слева
+MENU_W = 300           # ширина выпадающих списков
+LOG_MAX_LINES = 400
+ERROR_ROWS_MAX = 120
 
-# Как задать список тайтлов: заголовок + пояснение (показываются сразу).
-COLLECT_MODES = [
+# Источник списка тайтлов: ключ, заголовок, подсказка.
+SOURCE_OPTIONS = [
     ("whole", "Весь каталог Кинопоиска",
-     "Обойти все тайтлы из базы каталога (≈1,09 млн). Это долго и объёмно, "
-     "но можно прерывать: при повторном запуске сбор продолжится с места."),
+     "Обойти все тайтлы из базы каталога (≈1,09 млн). Можно прерывать: "
+     "повторный запуск продолжит с места."),
     ("db_part", "Часть каталога (из базы)",
      "Взять из базы первые N тайтлов или начиная со смещения."),
     ("custom", "Свой список (ID вручную или файл)",
-     "Перечислить kp_id или указать файл со списком."),
+     "Перечислить kp_id через запятую или указать файл со списком."),
     ("search", "Поиск по сайту",
      "Найти тайтлы по названию и собрать их."),
     ("collection", "Подборка Кинопоиска",
@@ -83,15 +85,13 @@ COLLECT_MODES = [
      "Несколько случайных тайтлов из базы или Top-250."),
 ]
 COLLECTION_OPTIONS = [
-    ("top250", "Top-250 фильмов", "250 лучших фильмов по версии Кинопоиска."),
+    ("top250", "Top-250 фильмов", "250 лучших фильмов."),
     ("popular", "Популярное", "Сейчас популярные тайтлы."),
     ("series/top250", "Top-250 сериалов", "250 лучших сериалов."),
 ]
 TRANSPORT_OPTIONS = [
-    ("curl", "curl (рекомендуется)",
-     "HTTP/2 и маскировка под браузер: быстрее и незаметнее для сайта."),
-    ("requests", "requests",
-     "Обычный HTTP/1.1: проще, но медленнее и заметнее для сайта."),
+    ("curl", "curl", "HTTP/2 и маскировка под браузер: быстрее и незаметнее."),
+    ("requests", "requests", "Обычный HTTP/1.1: проще, но медленнее."),
 ]
 IMPERSONATE_OPTIONS = [
     ("chrome", "Chrome", "Свежий профиль Chrome (по умолчанию)."),
@@ -101,15 +101,94 @@ IMPERSONATE_OPTIONS = [
     ("safari", "Safari", "Профиль Safari."),
     ("custom", "Другой профиль…", "Указать имя профиля вручную."),
 ]
+FORMAT_HINTS = {
+    "sqlite": "Одна база SQLite с таблицами.",
+    "sql": "SQL-дамп (CREATE + INSERT).",
+    "csv": "CSV по папкам.",
+    "xlsx": "Excel-книга.",
+    "json": "Один JSON-массив.",
+    "ndjson": "JSON-строки (по одной на запись).",
+    "parquet": "Parquet (колоночный формат).",
+}
 
 
-def _default_catalog_db() -> str:
-    """Путь к SQLite-каталогу по умолчанию: рядом с проектом или у R_FilmsBot."""
-    local = Path(DB_PATH)
-    if local.exists():
-        return str(local)
-    return str(Path(__file__).parent.parent / "Telegram Bots" / "R_FilmsBot"
-               / "kp_catalog.sqlite3")
+def _titles(options) -> list[str]:
+    return [title for _, title, _ in options]
+
+
+def _value_of(options, title: str) -> str:
+    for value, option_title, _ in options:
+        if option_title == title:
+            return value
+    return options[0][0]
+
+
+def _hint_of(options, title: str) -> str:
+    for _, option_title, hint in options:
+        if option_title == title:
+            return hint
+    return ""
+
+
+class Tooltip:
+    """Короткая всплывающая подсказка (только для не-списковых элементов)."""
+
+    def __init__(self, widget, text: str, delay: int = 300):
+        self.widget = widget
+        self.text = text
+        self.delay = delay
+        self._tip: tk.Toplevel | None = None
+        self._after: str | None = None
+        widget.bind("<Enter>", self._schedule, add="+")
+        widget.bind("<Leave>", self._hide, add="+")
+        widget.bind("<ButtonPress>", self._hide, add="+")
+
+    def _schedule(self, _event=None):
+        self._cancel()
+        self._after = self.widget.after(self.delay, self._show)
+
+    def _cancel(self):
+        if self._after:
+            try:
+                self.widget.after_cancel(self._after)
+            except Exception:  # noqa: BLE001
+                pass
+            self._after = None
+
+    def _show(self):
+        if self._tip is not None or not self.text:
+            return
+        try:
+            x = self.widget.winfo_rootx() + 12
+            y = self.widget.winfo_rooty() + self.widget.winfo_height() + 6
+        except Exception:  # noqa: BLE001
+            return
+        tip = tk.Toplevel(self.widget)
+        tip.overrideredirect(True)
+        tip.attributes("-topmost", True)
+        frame = ctk.CTkFrame(tip, corner_radius=8, fg_color="#0f172a")
+        frame.pack()
+        ctk.CTkLabel(frame, text=self.text, justify="left", wraplength=340,
+                     text_color="#f1f5f9",
+                     font=ctk.CTkFont(size=12)).pack(padx=12, pady=9)
+        tip.update_idletasks()
+        sw, sh = tip.winfo_screenwidth(), tip.winfo_screenheight()
+        w, h = tip.winfo_width(), tip.winfo_height()
+        if x + w > sw:
+            x = sw - w - 8
+        if y + h > sh:
+            y = self.widget.winfo_rooty() - h - 6
+        tip.geometry(f"+{x}+{y}")
+        self._tip = tip
+
+    def _hide(self, _event=None):
+        self._cancel()
+        if self._tip is not None:
+            try:
+                self._tip.destroy()
+            except Exception:  # noqa: BLE001
+                pass
+            self._tip = None
 
 
 class _StreamToQueue:
@@ -131,8 +210,8 @@ class ParserApp(ctk.CTk):
     def __init__(self):
         super().__init__()
         self.title("R-Parser-Kinopoisk-Dump")
-        self.geometry("1180x840")
-        self.minsize(1020, 700)
+        self.geometry("1120x820")
+        self.minsize(980, 680)
         self.configure(fg_color=BG)
 
         self.message_queue: queue.Queue = queue.Queue()
@@ -147,6 +226,7 @@ class ParserApp(ctk.CTk):
         self.worker_thread: threading.Thread | None = None
         self.status_visible = True
         self._log_lines = 0
+        self._tooltips: list[Tooltip] = []
 
         self._configure_tree_style()
         self._build_toolbar()
@@ -156,8 +236,7 @@ class ParserApp(ctk.CTk):
         self.grid_rowconfigure(1, weight=1)
         self.grid_columnconfigure(0, weight=1)
 
-        self._apply_speed_preset(DEFAULT_SPEED_PRESET)
-        self._on_mode_change()
+        self._set_source("whole")
         self._on_gzip_change()
         self._on_impersonate_change()
         self._drain_job = None
@@ -189,6 +268,10 @@ class ParserApp(ctk.CTk):
                   foreground=[("selected", TEXT)])
 
     # ---- строительные блоки ----
+    def _tip(self, widget, text: str):
+        if text:
+            self._tooltips.append(Tooltip(widget, text))
+
     def _card(self, parent, title: str, subtitle: str = ""):
         card = ctk.CTkFrame(parent, corner_radius=12, fg_color=CARD,
                             border_width=1, border_color=BORDER)
@@ -197,7 +280,7 @@ class ParserApp(ctk.CTk):
                      text_color=TEXT).pack(fill="x", padx=18, pady=(14, 2))
         if subtitle:
             ctk.CTkLabel(card, text=subtitle, anchor="w", justify="left",
-                         wraplength=860, font=FONT_SM,
+                         wraplength=840, font=FONT_SM,
                          text_color=MUTED).pack(fill="x", padx=18)
         body = ctk.CTkFrame(card, fg_color="transparent")
         body.pack(fill="x", padx=18, pady=(10, 16))
@@ -223,80 +306,69 @@ class ParserApp(ctk.CTk):
 
         header = ctk.CTkButton(card, text="▸  " + title, anchor="w",
                                fg_color="transparent", hover_color="#f1f5fb",
-                               text_color=TEXT, font=FONT_H2,
-                               command=toggle)
+                               text_color=TEXT, font=FONT_H2, command=toggle)
         header.pack(fill="x", padx=10, pady=(8, 4))
         ctk.CTkLabel(card, text=subtitle, anchor="w", justify="left",
-                     wraplength=860, font=FONT_SM, text_color=MUTED).pack(
+                     wraplength=840, font=FONT_SM, text_color=MUTED).pack(
             fill="x", padx=18, pady=(0, 4))
         return card
 
     def _field(self, parent, label: str, hint: str, default: str = "",
-               width: int = ENTRY_W, label_width: int = LABEL_W):
+               width: int = ENTRY_W, label_width: int = LABEL_W,
+               hint_wrap: int = 470):
         row = ctk.CTkFrame(parent, fg_color="transparent")
-        row.pack(fill="x", pady=5)
+        row.pack(fill="x", pady=4)
         ctk.CTkLabel(row, text=label, width=label_width, anchor="w",
                      font=FONT, text_color=TEXT).pack(side="left")
         entry = ctk.CTkEntry(row, width=width, height=32, border_color=BORDER)
         entry.insert(0, default)
         entry.pack(side="left")
         ctk.CTkLabel(row, text=hint, anchor="w", justify="left",
-                     wraplength=460, font=FONT_SM, text_color=MUTED).pack(
-            side="left", padx=12)
+                     wraplength=hint_wrap, font=FONT_SM,
+                     text_color=MUTED).pack(side="left", padx=12)
         return entry
+
+    def _dropdown(self, parent, label: str, options, variable, on_change=None,
+                  width: int = MENU_W, label_width: int = LABEL_W,
+                  hint_wrap: int = 520):
+        """Компактный список; подсказка обновляется при выборе варианта."""
+        row = ctk.CTkFrame(parent, fg_color="transparent")
+        row.pack(fill="x", pady=4)
+        ctk.CTkLabel(row, text=label, width=label_width, anchor="w",
+                     font=FONT, text_color=TEXT).pack(side="left")
+        menu = ctk.CTkOptionMenu(
+            row, variable=variable, values=_titles(options), width=width,
+            height=32, fg_color=FIELD_BG, button_color="#dbe3ef",
+            button_hover_color="#cfd9ea", text_color=TEXT,
+            dropdown_fg_color=CARD, dropdown_text_color=TEXT,
+            dropdown_hover_color=ACCENT_SOFT, font=FONT)
+        menu.pack(side="left")
+        hint_label = ctk.CTkLabel(row, text="", anchor="w", justify="left",
+                                  wraplength=hint_wrap, font=FONT_SM,
+                                  text_color=MUTED)
+        hint_label.pack(side="left", padx=12)
+
+        def refresh_hint(*_):
+            hint_label.configure(text=_hint_of(options, variable.get()))
+
+        def update(*_):
+            refresh_hint()
+            if on_change is not None:
+                on_change()
+
+        menu.configure(command=lambda _v: update())
+        refresh_hint()
+        return menu
 
     def _switch(self, parent, label: str, variable, hint: str):
         row = ctk.CTkFrame(parent, fg_color="transparent")
-        row.pack(fill="x", pady=5)
+        row.pack(fill="x", pady=4)
         ctk.CTkSwitch(row, text=label, variable=variable, onvalue=True,
                       offvalue=False, progress_color=ACCENT, font=FONT).pack(
             side="left")
         ctk.CTkLabel(row, text=hint, anchor="w", justify="left", wraplength=560,
                      font=FONT_SM, text_color=MUTED).pack(side="left", padx=14)
         return row
-
-    def _option_group(self, parent, options, variable, on_change=None,
-                      columns: int = 1):
-        """Группа вариантов-карточек с пояснением (вместо выпадающего списка)."""
-        grid = ctk.CTkFrame(parent, fg_color="transparent")
-        grid.pack(anchor="w", fill="x")
-        frames: dict[str, ctk.CTkFrame] = {}
-        wrap = 560 if columns == 1 else 250
-
-        def refresh(*_):
-            for value, frame in frames.items():
-                if variable.get() == value:
-                    frame.configure(fg_color=ACCENT_SOFT, border_color=ACCENT)
-                else:
-                    frame.configure(fg_color="transparent", border_color=BORDER)
-
-        def pick(value):
-            variable.set(value)
-            refresh()
-            if on_change is not None:
-                on_change()
-
-        row = column = 0
-        for value, title, hint in options:
-            frame = ctk.CTkFrame(grid, corner_radius=10, border_width=1,
-                                 border_color=BORDER, fg_color="transparent")
-            frame.grid(row=row, column=column, sticky="nsew", padx=5, pady=4)
-            ctk.CTkRadioButton(frame, text=title, variable=variable, value=value,
-                               command=lambda v=value: pick(v),
-                               fg_color=ACCENT, font=FONT_B).pack(
-                anchor="w", padx=12, pady=(9, 0))
-            ctk.CTkLabel(frame, text=hint, justify="left", wraplength=wrap,
-                         font=FONT_SM, text_color=MUTED).pack(
-                anchor="w", padx=34, pady=(0, 9))
-            frames[value] = frame
-            column += 1
-            if column == columns:
-                column = 0
-                row += 1
-        for col in range(columns):
-            grid.grid_columnconfigure(col, weight=1)
-        refresh()
-        return frames
 
     # ------------------------------------------------------------ верхняя панель
     def _build_toolbar(self):
@@ -305,9 +377,9 @@ class ParserApp(ctk.CTk):
         bar.grid_propagate(False)
         ctk.CTkLabel(bar, text="R-Parser · Kinopoisk Dump", anchor="w",
                      font=FONT_H, text_color=TEXT).pack(side="left", padx=18)
-        self.status_pill = ctk.CTkLabel(
-            bar, text="готов", corner_radius=12, height=28, fg_color=BG,
-            text_color=MUTED, font=FONT_SM)
+        self.status_pill = ctk.CTkLabel(bar, text="готов", corner_radius=12,
+                                        height=28, fg_color=BG, text_color=MUTED,
+                                        font=FONT_SM)
         self.status_pill.pack(side="right", padx=16)
         for text, cmd in (("Статус", self._toggle_status),
                           ("Внешние ID", self._dialog_external_ids),
@@ -329,8 +401,7 @@ class ParserApp(ctk.CTk):
         self._collapsible_card(
             self.page, "Дополнительно: лимиты и производительность",
             "Тонкая настройка объёма. По умолчанию всё максимально полно; "
-            "менять стоит только при нехватке ресурсов.",
-            self._card_advanced)
+            "менять стоит только при нехватке ресурсов.", self._card_advanced)
 
     # ---- 1. что собирать ----
     def _card_collect(self, parent):
@@ -338,44 +409,54 @@ class ParserApp(ctk.CTk):
             parent, "Какие тайтлы собирать",
             "Здесь задаётся только список kp_id (какие тайтлы обойти). "
             "Все данные о каждом тайтле берутся с сайта Кинопоиска.")
-        self.collect_mode_var = tk.StringVar(value="whole")
-        self._option_group(body, COLLECT_MODES, self.collect_mode_var,
-                           on_change=self._on_mode_change, columns=1)
-
-        self.mode_holder = ctk.CTkFrame(body, fg_color="transparent")
-        self.mode_holder.pack(fill="x", pady=(8, 0))
-        self._mode_builders = {
-            "whole": self._mode_whole,
-            "db_part": self._mode_db_part,
-            "custom": self._mode_custom,
-            "search": self._mode_search,
-            "collection": self._mode_collection,
-            "catalog_filter": self._mode_catalog,
-            "random": self._mode_random,
+        self.source_var = tk.StringVar(value="Весь каталог Кинопоиска")
+        self._dropdown(body, "Список тайтлов", SOURCE_OPTIONS, self.source_var,
+                       on_change=self._on_source_change)
+        self.source_holder = ctk.CTkFrame(body, fg_color="transparent")
+        self.source_holder.pack(fill="x", pady=(6, 0))
+        self._source_builders = {
+            "whole": self._source_whole,
+            "db_part": self._source_db_part,
+            "custom": self._source_custom,
+            "search": self._source_search,
+            "collection": self._source_collection,
+            "catalog_filter": self._source_catalog,
+            "random": self._source_random,
         }
-        self._mode_frame: ctk.CTkFrame | None = None
+        self._source_frame: ctk.CTkFrame | None = None
 
-    def _mode_whole(self, parent):
+    def _on_source_change(self):
+        if not hasattr(self, "source_holder"):
+            return
+        if self._source_frame is not None:
+            self._source_frame.destroy()
+            self._source_frame = None
+        key = _value_of(SOURCE_OPTIONS, self.source_var.get())
+        builder = self._source_builders.get(key)
+        if builder is not None:
+            self._source_frame = builder(self.source_holder)
+            self._source_frame.pack(fill="x")
+
+    def _source_whole(self, parent):
         frame = ctk.CTkFrame(parent, fg_color="transparent")
         self.whole_db_entry = self._field(
             frame, "База каталога", "SQLite-файл со списком всех kp_id.",
-            _default_catalog_db(), width=380, label_width=200)
+            "", width=380, label_width=200)
         ctk.CTkButton(frame, text="Обзор…", width=90, height=30, corner_radius=8,
                       fg_color=BG, hover_color="#e2e8f0", text_color=TEXT,
-                      command=lambda: self._pick_into(self.whole_db_entry)
+                      command=lambda: self._pick_file_into(self.whole_db_entry)
                       ).pack(anchor="w", padx=(200, 0), pady=(0, 4))
-        ctk.CTkLabel(
-            frame, justify="left", wraplength=860, font=FONT_SM, text_color=OK,
-            text="Будет обойден весь каталог (в поле «сколько» — 0). "
-                 "Сбор можно прерывать кнопкой «Стоп» и продолжать позже."
-        ).pack(anchor="w", pady=(2, 0))
         return frame
 
-    def _mode_db_part(self, parent):
+    def _source_db_part(self, parent):
         frame = ctk.CTkFrame(parent, fg_color="transparent")
         self.part_db_entry = self._field(
             frame, "База каталога", "SQLite-файл со списком kp_id.",
-            _default_catalog_db(), width=380, label_width=200)
+            "", width=380, label_width=200)
+        ctk.CTkButton(frame, text="Обзор…", width=90, height=30, corner_radius=8,
+                      fg_color=BG, hover_color="#e2e8f0", text_color=TEXT,
+                      command=lambda: self._pick_file_into(self.part_db_entry)
+                      ).pack(anchor="w", padx=(200, 0), pady=(0, 4))
         self.part_limit_entry = self._field(
             frame, "Сколько взять", "Число тайтлов из базы.",
             "500", width=ENTRY_W, label_width=200)
@@ -384,7 +465,7 @@ class ParserApp(ctk.CTk):
             "0", width=ENTRY_W, label_width=200)
         return frame
 
-    def _mode_custom(self, parent):
+    def _source_custom(self, parent):
         frame = ctk.CTkFrame(parent, fg_color="transparent")
         self.manual_ids_entry = self._field(
             frame, "kp_id через запятую", "Например: 301, 435, 1448.",
@@ -394,28 +475,28 @@ class ParserApp(ctk.CTk):
             "", width=430, label_width=200)
         ctk.CTkButton(frame, text="Обзор…", width=90, height=30, corner_radius=8,
                       fg_color=BG, hover_color="#e2e8f0", text_color=TEXT,
-                      command=lambda: self._pick_into(self.ids_file_entry)
+                      command=lambda: self._pick_file_into(self.ids_file_entry)
                       ).pack(anchor="w", padx=(200, 0), pady=(0, 4))
         return frame
 
-    def _mode_search(self, parent):
+    def _source_search(self, parent):
         frame = ctk.CTkFrame(parent, fg_color="transparent")
         self.search_query_entry = self._field(
             frame, "Поисковый запрос", "Например: матрица.",
             "", width=430, label_width=200)
         return frame
 
-    def _mode_collection(self, parent):
+    def _source_collection(self, parent):
         frame = ctk.CTkFrame(parent, fg_color="transparent")
-        self.collection_var = tk.StringVar(value="top250")
-        self._option_group(frame, COLLECTION_OPTIONS, self.collection_var,
-                           columns=1)
+        self.collection_var = tk.StringVar(value=COLLECTION_OPTIONS[0][1])
+        self._dropdown(frame, "Подборка", COLLECTION_OPTIONS, self.collection_var,
+                       width=240, label_width=200)
         return frame
 
-    def _mode_catalog(self, parent):
+    def _source_catalog(self, parent):
         frame = ctk.CTkFrame(parent, fg_color="transparent")
         self.catalog_genres_entry = self._field(
-            frame, "Жанры", "id или названия через запятую, напр. «драма, комедия».",
+            frame, "Жанры", "id или названия через запятую.",
             "", width=300, label_width=200)
         self.catalog_country_entry = self._field(
             frame, "Страна", "Название или id страны.", "",
@@ -431,44 +512,31 @@ class ParserApp(ctk.CTk):
             "100", width=ENTRY_W, label_width=200)
         return frame
 
-    def _mode_random(self, parent):
+    def _source_random(self, parent):
         frame = ctk.CTkFrame(parent, fg_color="transparent")
         self.random_count_entry = self._field(
             frame, "Сколько случайных", "Из базы, а если её нет — из Top-250.",
             "10", width=ENTRY_W, label_width=200)
         return frame
 
-    def _on_mode_change(self):
-        if not hasattr(self, "mode_holder"):
-            return
-        # Строим только выбранную форму: меньше виджетов — быстрее интерфейс.
-        if self._mode_frame is not None:
-            self._mode_frame.destroy()
-            self._mode_frame = None
-        builder = self._mode_builders.get(self.collect_mode_var.get())
-        if builder is not None:
-            self._mode_frame = builder(self.mode_holder)
-            self._mode_frame.pack(fill="x")
-
-    # ---- 2. разделы ----
+    # ---- 2. разделы (сеткой) ----
     def _card_sections(self, parent):
-        body = self._card(
-            parent, "Разделы данных",
-            "Что именно собирать по каждому тайтлу. По умолчанию — всё.")
-        self.section_vars: dict[str, tk.BooleanVar] = {}
+        body = self._card(parent, "Разделы данных",
+                          "Что именно собирать по каждому тайтлу "
+                          "(наведите курсор на пункт — увидите пояснение).")
         grid = ctk.CTkFrame(body, fg_color="transparent")
-        grid.pack(fill="x")
+        grid.pack(anchor="w")
+        self.section_vars: dict[str, tk.BooleanVar] = {}
+        columns = 4
         for index, key in enumerate(ALL_SECTIONS):
             var = tk.BooleanVar(value=True)
             self.section_vars[key] = var
-            cell = ctk.CTkFrame(grid, fg_color="transparent")
-            cell.grid(row=index, column=0, sticky="w", pady=1)
-            ctk.CTkCheckBox(cell, text=SECTION_TITLES.get(key, key),
-                            variable=var, onvalue=True, offvalue=False,
-                            fg_color=ACCENT, font=FONT).pack(anchor="w")
-            ctk.CTkLabel(cell, text=SECTION_HINTS.get(key, ""), anchor="w",
-                         justify="left", wraplength=840, font=FONT_SM,
-                         text_color=MUTED).pack(anchor="w", padx=28)
+            box = ctk.CTkCheckBox(grid, text=SECTION_TITLES.get(key, key),
+                                  variable=var, onvalue=True, offvalue=False,
+                                  fg_color=ACCENT, font=FONT)
+            box.grid(row=index // columns, column=index % columns, sticky="w",
+                     padx=(0, 34), pady=4)
+            self._tip(box, SECTION_HINTS.get(key, ""))
         buttons = ctk.CTkFrame(body, fg_color="transparent")
         buttons.pack(anchor="w", pady=(8, 0))
         for text, value in (("Выбрать все", True), ("Снять все", False)):
@@ -479,55 +547,42 @@ class ParserApp(ctk.CTk):
                                                    for x in self.section_vars.values()]
                           ).pack(side="left", padx=(0, 8))
 
-    # ---- 3. скорость ----
+    # ---- 3. скорость (компактно) ----
     def _card_speed(self, parent):
-        body = self._card(
-            parent, "Скорость",
-            "Выберите шаблон — он подставит безопасные значения ниже. "
-            "Затем при желании поправьте их вручную.")
-        self.speed_preset_var = tk.StringVar(value=DEFAULT_SPEED_PRESET)
-        self._option_group(
-            body, [(name, name, preset["hint"].replace("\n", " "))
-                   for name, preset in SPEED_PRESETS.items()],
-            self.speed_preset_var,
-            on_change=lambda: self._apply_speed_preset(self.speed_preset_var.get()),
-            columns=2)
-        ctk.CTkLabel(body, text="Точная настройка", anchor="w", font=FONT_B,
-                     text_color=TEXT).pack(anchor="w", pady=(10, 0))
+        body = self._card(parent, "Скорость",
+                          "Выберите шаблон — он подставит значения ниже. "
+                          "Дальше можно поправить вручную.")
+        self.speed_var = tk.StringVar(value=DEFAULT_SPEED_PRESET)
+        self._dropdown(
+            body, "Шаблон",
+            [(name, name, preset["hint"].replace("\n", " "))
+             for name, preset in SPEED_PRESETS.items()],
+            self.speed_var,
+            on_change=lambda: self._apply_speed_preset(self.speed_var.get()))
         self.max_rps_entry = self._field(
-            body, "Потолок запросов/с", "Верхний предел скорости.",
-            "8", width=ENTRY_W)
+            body, "Потолок запросов/с", "Верхний предел скорости.", "8")
         self.min_rps_entry = self._field(
-            body, "Нижний предел запросов/с", "Ниже не опускается при ограничениях.",
-            "2", width=ENTRY_W)
+            body, "Нижний предел запросов/с", "Ниже не опускается.", "2")
         self.parallel_entry = self._field(
-            body, "Одновременных тайтлов", "Больше — быстрее, но выше нагрузка.",
-            "8", width=ENTRY_W)
+            body, "Одновременных тайтлов", "Больше — быстрее, выше нагрузка.", "8")
         self.burst_entry = self._field(
-            body, "Стартовый разгон", "Запросов на старте до включения ограничителя.",
-            "4", width=ENTRY_W)
+            body, "Стартовый разгон", "Запросов на старте.", "4")
         self.retries_entry = self._field(
-            body, "Повторов при ошибке", "Сколько раз повторять запрос.",
-            "3", width=ENTRY_W)
+            body, "Повторов при ошибке", "Сколько раз повторять запрос.", "3")
         self.adaptive_var = tk.BooleanVar(value=True)
         self._switch(body, "Адаптивная скорость (AIMD)", self.adaptive_var,
                      "Сама снижает лимит при 429/403 и восстанавливает позже.")
-
-        ctk.CTkLabel(body, text="Транспорт", anchor="w", font=FONT_B,
-                     text_color=TEXT).pack(anchor="w", pady=(12, 0))
         self.transport_var = tk.StringVar(value="curl")
-        self._option_group(body, TRANSPORT_OPTIONS, self.transport_var,
-                           columns=2)
-
-        ctk.CTkLabel(body, text="Профиль браузера для curl", anchor="w",
-                     font=FONT_B, text_color=TEXT).pack(anchor="w", pady=(12, 0))
-        self.impersonate_var = tk.StringVar(value="chrome")
-        self._option_group(body, IMPERSONATE_OPTIONS, self.impersonate_var,
-                           on_change=self._on_impersonate_change, columns=3)
+        self._dropdown(body, "Транспорт", TRANSPORT_OPTIONS, self.transport_var)
+        self.impersonate_var = tk.StringVar(value="Chrome")
+        self._dropdown(body, "Профиль браузера", IMPERSONATE_OPTIONS,
+                       self.impersonate_var,
+                       on_change=self._on_impersonate_change)
         self.impersonate_custom_entry = self._field(
-            body, "Свой профиль", "Точное имя профиля curl_cffi.",
-            "", width=220)
+            body, "Свой профиль", "Точное имя профиля curl_cffi.", "",
+            width=220)
         self.impersonate_custom_row = self.impersonate_custom_entry.master
+        self._apply_speed_preset(DEFAULT_SPEED_PRESET)
 
     def _apply_speed_preset(self, name: str):
         preset = SPEED_PRESETS.get(name)
@@ -544,61 +599,53 @@ class ParserApp(ctk.CTk):
     def _on_impersonate_change(self):
         if not hasattr(self, "impersonate_custom_row"):
             return
-        if self.impersonate_var.get() == "custom":
-            self.impersonate_custom_row.pack(fill="x", pady=5)
+        if _value_of(IMPERSONATE_OPTIONS, self.impersonate_var.get()) == "custom":
+            self.impersonate_custom_row.pack(fill="x", pady=4)
         else:
             self.impersonate_custom_row.pack_forget()
 
     # ---- 4. вывод ----
     def _card_output(self, parent):
-        body = self._card(parent, "Вывод",
-                          "Куда и в каком виде сохранять данные.")
+        body = self._card(parent, "Вывод", "Куда и в каком виде сохранять данные.")
         self.output_dir_entry = self._field(
-            body, "Папка", "Куда сохранять файл вывода.",
-            "dump", width=380)
+            body, "Папка", "Куда сохранять файл вывода.", "dump", width=380)
         ctk.CTkButton(body, text="Обзор…", width=90, height=30, corner_radius=8,
                       fg_color=BG, hover_color="#e2e8f0", text_color=TEXT,
-                      command=lambda: self._pick_dir(self.output_dir_entry)
-                      ).pack(anchor="w", padx=(330, 0), pady=(0, 4))
+                      command=lambda: self._pick_dir_into(self.output_dir_entry)
+                      ).pack(anchor="w", padx=(320, 0), pady=(0, 4))
         self.output_name_entry = self._field(
             body, "Имя файла", "Например: kinopoisk.jsonl.",
             "kinopoisk.jsonl", width=280)
         self.shard_lines_entry = self._field(
-            body, "Строк в части", "0 — не резать; иначе разбить вывод на части.",
-            "0", width=ENTRY_W)
+            body, "Строк в части", "0 — не резать; иначе разбить на части.", "0")
         self.gzip_var = tk.BooleanVar(value=False)
         self._switch(body, "Сжимать gzip", self.gzip_var,
                      "Экономит место, добавляет *.gz к имени файла.")
         self.gzip_level_entry = self._field(
-            body, "Уровень gzip (0-9)", "6 — разумный баланс размера и скорости.",
-            "6", width=90)
+            body, "Уровень gzip (0-9)", "6 — баланс размера и скорости.", "6",
+            width=90)
         self.gzip_level_row = self.gzip_level_entry.master
 
     def _on_gzip_change(self):
         if not hasattr(self, "gzip_level_row"):
             return
         if self.gzip_var.get():
-            self.gzip_level_row.pack(fill="x", pady=5)
+            self.gzip_level_row.pack(fill="x", pady=4)
         else:
             self.gzip_level_row.pack_forget()
 
     # ---- 5. дополнительно ----
     def _card_advanced(self, body):
         self.persons_limit_entry = self._field(
-            body, "Профилей персон на тайтл", "0 — все персоны из титров.",
-            "0", width=ENTRY_W)
+            body, "Профилей персон на тайтл", "0 — все персоны из титров.", "0")
         self.gallery_pages_entry = self._field(
-            body, "Страниц на тип изображений", "0 — все страницы галереи.",
-            "1", width=ENTRY_W)
+            body, "Страниц на тип изображений", "0 — все страницы галереи.", "1")
         self.reviews_limit_entry = self._field(
-            body, "Рецензий на тайтл", "0 — не собирать рецензии.",
-            "20", width=ENTRY_W)
+            body, "Рецензий на тайтл", "0 — не собирать рецензии.", "20")
         self.gql_rps_entry = self._field(
-            body, "Лимит GraphQL/с", "0 — без ограничения.",
-            "0", width=ENTRY_W)
+            body, "Лимит GraphQL/с", "0 — без ограничения.", "0")
         self.person_cache_ttl_entry = self._field(
-            body, "Срок кэша персон, дней", "0 — кэш не устаревает.",
-            "30", width=ENTRY_W)
+            body, "Срок кэша персон, дней", "0 — кэш не устаревает.", "30")
         self.person_cache_path_entry = self._field(
             body, "Файл кэша персон", "Общий кэш ускоряет повторные сборы.",
             "person_cache.jsonl", width=280)
@@ -609,8 +656,7 @@ class ParserApp(ctk.CTk):
         self._switch(body, "Полная фильмография персон", self.filmography_full_var,
                      "Много запросов; включайте только при необходимости.")
         self.filmography_pages_entry = self._field(
-            body, "Страниц на роль", "0 — все (при полной фильмографии).",
-            "0", width=ENTRY_W)
+            body, "Страниц на роль", "0 — все (при полной фильмографии).", "0")
 
     # ------------------------------------------------------------ нижняя панель
     def _build_actionbar(self):
@@ -671,13 +717,13 @@ class ParserApp(ctk.CTk):
         self.log_box.configure(state="disabled")
 
     # ------------------------------------------------------------ вспомогательное
-    def _pick_into(self, entry):
+    def _pick_file_into(self, entry):
         path = filedialog.askopenfilename()
         if path:
             entry.delete(0, "end")
             entry.insert(0, path)
 
-    def _pick_dir(self, entry):
+    def _pick_dir_into(self, entry):
         path = filedialog.askdirectory()
         if path:
             entry.delete(0, "end")
@@ -691,7 +737,6 @@ class ParserApp(ctk.CTk):
             return default
 
     def _safe_entry(self, name: str, default, cast=float):
-        """Значение поля по имени; если блок «Дополнительно» не раскрыт — default."""
         entry = getattr(self, name, None)
         if entry is None:
             return cast(default)
@@ -708,40 +753,63 @@ class ParserApp(ctk.CTk):
             self.status_drawer.grid()
         self.status_visible = not self.status_visible
 
+    def _set_source(self, key: str):
+        self.source_var.set(dict((k, t) for k, t, _ in SOURCE_OPTIONS)[key])
+        self._on_source_change()
+
     def _collect_source_params(self) -> dict:
-        mode = self.collect_mode_var.get()
-        if mode == "whole":
+        key = _value_of(SOURCE_OPTIONS, self.source_var.get())
+        if key == "whole":
             return {"mode": "db", "db": self.whole_db_entry.get(), "limit": 0,
                     "offset": 0}
-        if mode == "db_part":
+        if key == "db_part":
             return {"mode": "db", "db": self.part_db_entry.get(),
                     "limit": int(self._number(self.part_limit_entry, 500, int)),
                     "offset": int(self._number(self.part_offset_entry, 0, int))}
-        if mode == "custom":
+        if key == "custom":
             manual = self.manual_ids_entry.get().strip()
             if manual:
                 return {"mode": "manual", "ids": manual}
             return {"mode": "file", "file": self.ids_file_entry.get()}
-        if mode == "search":
+        if key == "search":
             return {"mode": "search", "query": self.search_query_entry.get()}
-        if mode == "collection":
-            return {"mode": "list", "list": self.collection_var.get()}
-        if mode == "catalog_filter":
+        if key == "collection":
+            return {"mode": "list",
+                    "list": _value_of(COLLECTION_OPTIONS, self.collection_var.get())}
+        if key == "catalog_filter":
             return {"mode": "catalog", "genres": self.catalog_genres_entry.get(),
                     "country": self.catalog_country_entry.get(),
                     "year_from": self.catalog_year_from_entry.get(),
                     "year_to": self.catalog_year_to_entry.get(),
                     "cat_limit": int(self._number(self.catalog_limit_entry, 100, int))}
-        if mode == "random":
+        if key == "random":
             return {"mode": "random",
                     "random": int(self._number(self.random_count_entry, 10, int)),
-                    "db": _default_catalog_db()}
-        return {"mode": "db", "db": _default_catalog_db(), "limit": 0, "offset": 0}
+                    "db": ""}
+        return {"mode": "db", "db": "", "limit": 0, "offset": 0}
+
+    def _validate_source(self, params: dict) -> str | None:
+        """Возвращает текст ошибки или None, если всё в порядке."""
+        mode = params.get("mode")
+        if mode == "db":
+            db = params.get("db", "")
+            if not db:
+                return ("Укажите файл базы каталога: выберите «Обзор…» "
+                        "или введите путь.")
+            if not Path(db).exists():
+                return f"Файл базы не найден:\n{db}"
+        if mode == "file" and not params.get("file"):
+            return "Укажите файл со списком ID или впишите kp_id вручную."
+        if mode == "manual" and not parse_ids(params.get("ids", "")):
+            return "Не распознано ни одного kp_id."
+        if mode == "search" and not params.get("query", "").strip():
+            return "Введите поисковый запрос."
+        return None
 
     def _collect_run_settings(self, sections: set, output: Path) -> dict:
-        impersonate = self.impersonate_var.get()
-        if impersonate == "custom":
-            impersonate = self.impersonate_custom_entry.get().strip() or "chrome"
+        impersonate_value = _value_of(IMPERSONATE_OPTIONS, self.impersonate_var.get())
+        if impersonate_value == "custom":
+            impersonate_value = self.impersonate_custom_entry.get().strip() or "chrome"
         return {
             "sections": sections, "out": output,
             "max_rps": self._number(self.max_rps_entry, 8.0),
@@ -750,8 +818,8 @@ class ParserApp(ctk.CTk):
             "parallel": int(self._number(self.parallel_entry, 8, int)),
             "burst": int(self._number(self.burst_entry, 4, int)),
             "retries": int(self._number(self.retries_entry, 3, int)),
-            "transport": self.transport_var.get(),
-            "impersonate": impersonate,
+            "transport": _value_of(TRANSPORT_OPTIONS, self.transport_var.get()),
+            "impersonate": impersonate_value,
             "persons_limit": self._safe_entry("persons_limit_entry", 0, int),
             "gallery_pages": self._safe_entry("gallery_pages_entry", 1, int),
             "reviews_limit": self._safe_entry("reviews_limit_entry", 20, int),
@@ -775,8 +843,7 @@ class ParserApp(ctk.CTk):
         if mode == "file":
             return ids_from_file(params.get("file", ""))
         if mode == "db":
-            db = params.get("db") or _default_catalog_db()
-            return ids_from_db(db, int(params.get("limit", 0)),
+            return ids_from_db(params.get("db", ""), int(params.get("limit", 0)),
                                int(params.get("offset", 0)))
         if mode == "search":
             return [r["kp_id"] for r in search_titles(params.get("query", ""),
@@ -798,8 +865,8 @@ class ParserApp(ctk.CTk):
             return [r["kp_id"] for r in found]
         if mode == "random":
             count = int(params.get("random", 10))
-            db = params.get("db") or _default_catalog_db()
-            if Path(db).exists():
+            db = params.get("db") or ""
+            if db and Path(db).exists():
                 return random_ids_from_db(db, count)
             pool = fetch_list("top250", client=client)
             return [r["kp_id"] for r in _random.sample(pool, min(count, len(pool)))]
@@ -818,6 +885,10 @@ class ParserApp(ctk.CTk):
         out_name = self.output_name_entry.get().strip() or "kinopoisk.jsonl"
         output = Path(out_dir) / out_name
         source_params = self._collect_source_params()
+        error = self._validate_source(source_params)
+        if error:
+            messagebox.showwarning("Недостаточно данных", error)
+            return
         settings = self._collect_run_settings(sections, output)
 
         self.is_running = True
@@ -913,7 +984,6 @@ class ParserApp(ctk.CTk):
 
     def _on_status(self, kp_id, stage, title):
         if stage == "готово":
-            # Завершённые строки убираем, чтобы таблица не пухла на больших прогонах.
             if kp_id in self.active_rows:
                 self.tree.delete(self.active_rows.pop(kp_id))
             self.finished_count += 1
@@ -965,28 +1035,42 @@ class ParserApp(ctk.CTk):
         self.status_pill.configure(text="готов", fg_color=BG, text_color=MUTED)
         self._refresh_counter()
 
-    # ------------------------------------------------------------ диалог экспорта
+    # ------------------------------------------------------------ диалоги
+    def _dialog(self, title: str):
+        window = ctk.CTkToplevel(self)
+        window.title(title)
+        window.configure(fg_color=BG)
+        window.transient(self)
+        window.resizable(False, False)
+        body = ctk.CTkFrame(window, corner_radius=12, fg_color=CARD)
+        body.pack(fill="both", expand=True, padx=14, pady=14)
+        return window, body
+
+    @staticmethod
+    def _fit_dialog(window):
+        window.update_idletasks()
+        window.geometry(f"{window.winfo_reqwidth()}x{window.winfo_reqheight()}")
+
     def _dialog_export(self):
         try:
             from export import FORMATS, run_export
         except Exception as exc:  # noqa: BLE001
             messagebox.showerror("Экспорт", f"export.py недоступен: {exc}")
             return
-        window = self._dialog("Экспорт JSONL в формат", "640x360")
-        body = self._dialog_body(window)
+        window, body = self._dialog("Экспорт JSONL в формат")
         format_var = tk.StringVar(value="sqlite")
-        ctk.CTkLabel(body, text="Формат", anchor="w", font=FONT_B,
-                     text_color=TEXT).pack(anchor="w", pady=(2, 0))
-        self._option_group(body, [(f, f, FORMAT_HINTS.get(f, ""))
-                                  for f in FORMATS], format_var, columns=2)
+        self._dropdown(body, "Формат",
+                       [(f, f, FORMAT_HINTS.get(f, "")) for f in FORMATS],
+                       format_var, width=220, label_width=150, hint_wrap=250)
         input_entry = self._field(
-            body, "Вход (файл/папка/маска)", "Что конвертировать.",
-            "dump/*.jsonl*", width=360)
+            body, "Вход", "Файл, папка или маска для конвертации.",
+            "dump/*.jsonl*", width=320, label_width=150, hint_wrap=240)
         output_entry = self._field(
-            body, "Файл/папка вывода", "Куда сохранить результат.",
-            "dump/export", width=360)
+            body, "Вывод", "Куда сохранить результат.", "dump/export",
+            width=320, label_width=150, hint_wrap=200)
         limit_entry = self._field(
-            body, "Лимит записей", "0 — все.", "0", width=120)
+            body, "Лимит", "0 — все записи.", "0", width=100,
+            label_width=150, hint_wrap=200)
 
         def do_export():
             fmt = format_var.get()
@@ -1012,16 +1096,20 @@ class ParserApp(ctk.CTk):
         ctk.CTkButton(body, text="Экспортировать", width=170, height=38,
                       corner_radius=10, fg_color=ACCENT, hover_color=ACCENT_HOVER,
                       font=FONT_B, command=do_export).pack(anchor="e", pady=(12, 0))
+        self._fit_dialog(window)
 
     def _dialog_external_ids(self):
-        window = self._dialog("Внешние ID (IMDb/TMDB) через Wikidata", "660x280")
-        body = self._dialog_body(window)
+        window, body = self._dialog("Внешние ID (IMDb/TMDB) через Wikidata")
         source_entry = self._field(
-            body, "kp_id или файл JSONL", "Перечислите ID или укажите файл.",
-            "", width=360)
+            body, "kp_id или файл", "Перечислите ID или укажите файл.",
+            "", width=300, label_width=150, hint_wrap=220)
+        ctk.CTkButton(body, text="Обзор…", width=90, height=30, corner_radius=8,
+                      fg_color=BG, hover_color="#e2e8f0", text_color=TEXT,
+                      command=lambda: self._pick_file_into(source_entry)
+                      ).pack(anchor="w", padx=(150, 0), pady=(0, 4))
         output_entry = self._field(
             body, "Файл вывода", "Куда сохранить соответствия.",
-            "external_ids.jsonl", width=300)
+            "external_ids.jsonl", width=300, label_width=150, hint_wrap=220)
 
         def do_fetch():
             raw = source_entry.get().strip()
@@ -1052,30 +1140,7 @@ class ParserApp(ctk.CTk):
         ctk.CTkButton(body, text="Получить", width=150, height=38,
                       corner_radius=10, fg_color=ACCENT, hover_color=ACCENT_HOVER,
                       font=FONT_B, command=do_fetch).pack(anchor="e", pady=(12, 0))
-
-    def _dialog(self, title: str, geometry: str):
-        window = ctk.CTkToplevel(self)
-        window.title(title)
-        window.geometry(geometry)
-        window.configure(fg_color=BG)
-        window.transient(self)
-        return window
-
-    def _dialog_body(self, window):
-        body = ctk.CTkFrame(window, corner_radius=12, fg_color=CARD)
-        body.pack(fill="both", expand=True, padx=14, pady=14)
-        return body
-
-
-FORMAT_HINTS = {
-    "sqlite": "Одна база SQLite с таблицами.",
-    "sql": "SQL-дамп (CREATE + INSERT).",
-    "csv": "CSV по папкам.",
-    "xlsx": "Excel-книга.",
-    "json": "Один JSON-массив.",
-    "ndjson": "JSON-строки (по одной на запись).",
-    "parquet": "Parquet (колоночный формат).",
-}
+        self._fit_dialog(window)
 
 
 def main() -> int:
